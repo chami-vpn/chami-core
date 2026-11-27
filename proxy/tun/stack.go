@@ -117,6 +117,7 @@ func NewStack(ctx context.Context, options StackOptions, handler ConnectionHandl
 	if handler != nil {
 		s.handle = handler.HandleConnection
 		s.udp = newUdpConnectionHandler(s.handle, s.writeUDP)
+		_, s.udp.routeByDestination = handler.(*Handler)
 	}
 	return s, nil
 }
@@ -144,6 +145,9 @@ func (s *stack) Close() error {
 			c.reset()
 		}
 		c.mu.Unlock()
+	}
+	if s.udp != nil && s.udp.routeByDestination {
+		s.udp.close()
 	}
 	for _, u := range sockets {
 		u.queue.close()

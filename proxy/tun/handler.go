@@ -25,6 +25,9 @@ import (
 
 // Handler is managing object that tie together tun interface, ip stack and dispatch connections to the routing
 type Handler struct {
+	scope           byte
+	udpCtx          context.Context
+	cancelUDP       context.CancelFunc
 	ctx             context.Context
 	config          *Config
 	stack           Stack
@@ -97,6 +100,7 @@ func (t *Handler) Init(ctx context.Context, pm policy.Manager, dispatcher routin
 	}
 
 	t.ctx = core.ToBackgroundDetachedContext(ctx)
+	t.udpCtx, t.cancelUDP = context.WithCancel(t.ctx)
 	t.policyManager = pm
 	t.dispatcher = dispatcher
 
@@ -215,7 +219,11 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 	// to close, send completion packets back to the network, and cleanup
 	defer conn.Close()
 
-	ctx, cancel := context.WithCancel(t.ctx)
+	parent := t.ctx
+	if destination.Network == net.Network_UDP && t.udpCtx != nil {
+		parent = t.udpCtx
+	}
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	ctx = c.ContextWithID(ctx, session.NewID())
 
@@ -231,6 +239,9 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 		},
 	}
 
+	if destination.Network == net.Network_UDP {
+		inbound.TUNScope = &t.scope
+	}
 	ctx = session.ContextWithInbound(ctx, &inbound)
 	ctx = session.ContextWithContent(ctx, &session.Content{
 		SniffingRequest: t.sniffingRequest,
@@ -265,6 +276,9 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 
 // Close implements common.Closable.
 func (t *Handler) Close() error {
+	if t.cancelUDP != nil {
+		t.cancelUDP()
+	}
 	return errors.Combine(common.CloseIfExists(t.stack), common.CloseIfExists(t.tun))
 }
 
