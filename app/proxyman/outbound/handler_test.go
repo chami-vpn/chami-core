@@ -3,6 +3,7 @@ package outbound_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -107,11 +108,11 @@ func TestTagsCache(t *testing.T) {
 	v.AddFeature(ohm)
 	ctx := context.WithValue(context.Background(), xrayKey, v)
 
-	stop_add_rm := false
+	var stopWriters atomic.Bool
 	wg_add_rm := sync.WaitGroup{}
 	addHandlers := func() {
 		defer wg_add_rm.Done()
-		for !stop_add_rm {
+		for !stopWriters.Load() {
 			time.Sleep(delay)
 			idx := counter.Add(1)
 			tag := fmt.Sprintf("%s%d", tags_prefix, idx)
@@ -134,7 +135,7 @@ func TestTagsCache(t *testing.T) {
 
 	rmHandlers := func() {
 		defer wg_add_rm.Done()
-		for !stop_add_rm {
+		for !stopWriters.Load() {
 			time.Sleep(delay)
 			tags.Range(func(key interface{}, value interface{}) bool {
 				if _, ok := tags.LoadAndDelete(key); ok {
@@ -149,10 +150,10 @@ func TestTagsCache(t *testing.T) {
 
 	selectors := []string{tags_prefix}
 	wg_get := sync.WaitGroup{}
-	stop_get := false
+	var stopReaders atomic.Bool
 	getTags := func() {
 		defer wg_get.Done()
-		for !stop_get {
+		for !stopReaders.Load() {
 			time.Sleep(delay)
 			_ = ohm.Select(selectors)
 			// t.Logf("get tags: %v", tag)
@@ -168,8 +169,18 @@ func TestTagsCache(t *testing.T) {
 	}
 
 	time.Sleep(test_duration)
-	stop_add_rm = true
+	stopWriters.Store(true)
 	wg_add_rm.Wait()
-	stop_get = true
+	stopReaders.Store(true)
 	wg_get.Wait()
+
+	var want []string
+	tags.Range(func(key, _ any) bool {
+		want = append(want, key.(string))
+		return true
+	})
+	slices.Sort(want)
+	if got := ohm.Select(selectors); !slices.Equal(got, want) {
+		t.Fatalf("selected tags after updates: got %v, want %v", got, want)
+	}
 }
