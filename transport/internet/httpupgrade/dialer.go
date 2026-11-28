@@ -45,11 +45,10 @@ func (c *ConnRF) Read(b []byte) (int, error) {
 	return c.Conn.Read(b)
 }
 
-func dialhttpUpgrade(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (net.Conn, error) {
+func dialhttpUpgrade(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (result net.Conn, err error) {
 	transportConfiguration := streamSettings.ProtocolSettings.(*Config)
 
 	var pconn net.Conn
-	var err error
 	if streamSettings.FinalMask != nil {
 		pconn, err = streamSettings.FinalMask.DialTCP(ctx, dest)
 	} else {
@@ -59,6 +58,19 @@ func dialhttpUpgrade(ctx context.Context, dest net.Destination, streamSettings *
 		errors.LogErrorInner(ctx, err, "failed to dial to ", dest)
 		return nil, err
 	}
+
+	// Closing the raw socket interrupts both the TLS handshake and HTTP I/O.
+	// Once Dial succeeds, its context must no longer own the connection.
+	stopCancel := context.AfterFunc(ctx, func() { pconn.Close() })
+	defer func() {
+		stopped := stopCancel()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			result, err = nil, ctxErr
+		}
+		if stopped && err != nil {
+			pconn.Close()
+		}
+	}()
 
 	var conn net.Conn
 	var requestURL url.URL
