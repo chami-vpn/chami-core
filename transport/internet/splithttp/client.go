@@ -133,6 +133,7 @@ func (c *DefaultDialerClient) Close() error {
 	if c.packetTransport != nil {
 		c.packetTransport.CloseIdleConnections()
 	}
+	c.client.CloseIdleConnections()
 	transport := c.client.Transport
 	if h3Transport, ok := transport.(*http3.Transport); ok {
 		h3Transport.Close()

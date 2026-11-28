@@ -331,6 +331,9 @@ func (h *Handler) Start() error {
 func (h *Handler) Close() error {
 	common.Close(h.mux)
 	common.Close(h.proxy)
+	if h.streamSettings != nil {
+		return h.streamSettings.Close()
+	}
 	return nil
 }
 
