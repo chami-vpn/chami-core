@@ -181,11 +181,14 @@ type UDPWriter struct {
 }
 
 func (w *UDPWriter) SendMessage(msg *UDPMessage) error {
-	msgN := msg.Serialize(w.buf[:])
-	if msgN < 0 {
-		return nil
+	packet := w.buf[:]
+	if size := msg.Size(); size > len(packet) {
+		// The buffer also needs room for the Hysteria header on a full Xray
+		// payload. Let QUIC report the actual path limit for fragmentation.
+		packet = make([]byte, size)
 	}
-	_, err := w.writer.Write(w.buf[:msgN])
+	n := msg.Serialize(packet)
+	_, err := w.writer.Write(packet[:n])
 	return err
 }
 
@@ -210,6 +213,10 @@ func (w *UDPWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		if go_errors.As(err, &errTooLarge) {
 			msg.PacketID = uint16(rand.Intn(0xFFFF)) + 1
 			fMsgs := FragUDPMessage(msg, int(errTooLarge.MaxDatagramPayloadSize))
+			if len(fMsgs) == 0 {
+				buf.ReleaseMulti(mb[i:])
+				return err
+			}
 			for _, fMsg := range fMsgs {
 				err := w.SendMessage(&fMsg)
 				if err != nil {
