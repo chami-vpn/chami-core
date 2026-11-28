@@ -150,6 +150,7 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
 		keepAlivePeriod = time.Duration(streamSettings.ProtocolSettings.(*Config).Xmux.HKeepAlivePeriod) * time.Second
 	}
 
+	var packetTransport *http.Transport
 	var transport http.RoundTripper
 
 	if httpVersion == "3" {
@@ -266,14 +267,18 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
 			return dialContext(ctxInner)
 		}
 
-		transport = &http.Transport{
+		streamTransport := &http.Transport{
 			DialTLSContext:  httpDialContext,
 			DialContext:     httpDialContext,
 			IdleConnTimeout: net.ConnIdleTimeout,
-			// chunked transfer download with KeepAlives is buggy with
-			// http.Client and our custom dial context.
+			// Chunked downloads use a fresh connection with our custom dialer.
 			DisableKeepAlives: true,
 		}
+		transport = streamTransport
+		packetTransport = streamTransport.Clone()
+		packetTransport.DisableKeepAlives = false
+		// Bound concurrent uploads when a peer accepts data but delays replies.
+		packetTransport.MaxConnsPerHost = 6
 	}
 
 	client := &DefaultDialerClient{
@@ -281,9 +286,7 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
 		client: &http.Client{
 			Transport: transport,
 		},
-		httpVersion:    httpVersion,
-		uploadRawPool:  &sync.Pool{},
-		dialUploadConn: dialContext,
+		packetTransport: packetTransport,
 	}
 
 	return client
@@ -472,6 +475,19 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		maxUploadSize,
 	}
 
+	// A returned connection owns its uploads even if its dial context expires.
+	// Closing it must also interrupt a pending HTTP/1.1 response.
+	uploadCtx := ctx
+	if client, ok := httpClient.(*DefaultDialerClient); ok && client.packetTransport != nil {
+		var cancelUpload context.CancelFunc
+		uploadCtx, cancelUpload = context.WithCancel(context.WithoutCancel(ctx))
+		onClose := conn.onClose
+		conn.onClose = func() {
+			cancelUpload()
+			onClose()
+		}
+	}
+
 	go func() {
 		var seq int64
 		var lastWrite time.Time
@@ -497,7 +513,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 
 				wroteRequest := done.New()
 
-				ctx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+				ctx := httptrace.WithClientTrace(uploadCtx, &httptrace.ClientTrace{
 					WroteRequest: func(httptrace.WroteRequestInfo) {
 						wroteRequest.Close()
 					},
