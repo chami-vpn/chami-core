@@ -257,6 +257,9 @@ func (h *Handler) Start() error {
 // Close implements common.Closable.
 func (h *Handler) Close() error {
 	common.Close(h.proxy)
+	if h.streamSettings != nil {
+		return h.streamSettings.Close()
+	}
 	return nil
 }
 
