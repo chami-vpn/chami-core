@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/common/buf"
@@ -11,13 +12,25 @@ import (
 	"github.com/xtls/xray-core/common/net"
 )
 
-// sub-handler specifically for udp connections under main handler
+// A TUN destination needs its own dispatch even when an application reuses a local port.
+type udpFlowKey struct {
+	source net.Destination
+	target net.Destination
+}
+
+const (
+	maxUDPFlows          = 1024
+	maxUDPFlowsPerSource = 64
+	maxQueuedUDPBytes    = 8 * 1024 * 1024
+)
+
 type udpConnectionHandler struct {
 	sync.RWMutex
 
-	udpConns map[net.Destination]*udpConn
-	// closed is set by closeAll; a packet that arrives after it opens no flow
-	closed bool
+	udpConns           map[udpFlowKey]*udpConn
+	flowsBySource      map[net.Destination]int
+	queuedBytes        atomic.Int64
+	routeByDestination bool
 
 	handleConnection func(conn net.Conn, dest net.Destination)
 	writePacket      func(data []byte, src net.Destination, dst net.Destination) error
@@ -25,7 +38,8 @@ type udpConnectionHandler struct {
 
 func newUdpConnectionHandler(handleConnection func(conn net.Conn, dest net.Destination), writePacket func(data []byte, src net.Destination, dst net.Destination) error) *udpConnectionHandler {
 	handler := &udpConnectionHandler{
-		udpConns:         make(map[net.Destination]*udpConn),
+		udpConns:         make(map[udpFlowKey]*udpConn),
+		flowsBySource:    make(map[net.Destination]int),
 		handleConnection: handleConnection,
 		writePacket:      writePacket,
 	}
@@ -34,12 +48,13 @@ func newUdpConnectionHandler(handleConnection func(conn net.Conn, dest net.Desti
 }
 
 // HandlePacket handles UDP packets coming from tun, to forward to the dispatcher
-// this custom handler support FullCone NAT of returning packets, binding connection only by the source addr:port
+// Each destination is dispatched separately so it is covered by its own routing decision.
 func (u *udpConnectionHandler) HandlePacket(src net.Destination, dst net.Destination, data *buf.Buffer) {
 	data.UDP = &dst
+	key := u.flowKey(src, dst)
 
 	u.RLock()
-	conn, found := u.udpConns[src]
+	conn, found := u.udpConns[key]
 	if found {
 		if !conn.queue.push(data) {
 			errors.LogDebug(context.Background(), "drop udp with size ", data.Len(), " to ", dst.NetAddr(), " original ", conn.dst.NetAddr(), " > queue full")
@@ -52,15 +67,24 @@ func (u *udpConnectionHandler) HandlePacket(src net.Destination, dst net.Destina
 
 	u.Lock()
 	defer u.Unlock()
-
-	if u.closed {
+	if u.udpConns == nil {
 		data.Release()
 		return
 	}
-	conn, found = u.udpConns[src]
+
+	conn, found = u.udpConns[key]
 	if !found {
-		conn = &udpConn{handler: u, queue: newPacketQueue(udpQueueLimit), src: src, dst: dst}
-		u.udpConns[src] = conn
+		if u.routeByDestination && (len(u.udpConns) >= maxUDPFlows || u.flowsBySource[src] >= maxUDPFlowsPerSource) {
+			data.Release()
+			return
+		}
+		queue := newPacketQueue(udpQueueLimit)
+		if u.routeByDestination {
+			u.flowsBySource[src]++
+			queue.totalBytes = &u.queuedBytes
+		}
+		conn = &udpConn{handler: u, queue: queue, src: src, dst: dst}
+		u.udpConns[key] = conn
 
 		go u.handleConnection(conn, dst)
 	}
@@ -72,31 +96,41 @@ func (u *udpConnectionHandler) HandlePacket(src net.Destination, dst net.Destina
 	}
 }
 
-// closeAll ends every UDP flow and takes no new ones: the readers get EOF, so the dispatch of each flow
-// returns and lets go of its outbound. Called when the stack closes; without it an inbound's UDP flows,
-// and whatever carries them, outlive the instance.
-func (u *udpConnectionHandler) closeAll() {
-	u.Lock()
-	u.closed = true
-	conns := make([]*udpConn, 0, len(u.udpConns))
-	for _, c := range u.udpConns {
-		conns = append(conns, c)
+func (u *udpConnectionHandler) flowKey(src, dst net.Destination) udpFlowKey {
+	if !u.routeByDestination {
+		dst = net.Destination{}
 	}
-	u.udpConns = make(map[net.Destination]*udpConn)
-	u.Unlock()
-	for _, c := range conns {
-		c.queue.close()
-	}
+	return udpFlowKey{src, dst}
 }
 
 func (u *udpConnectionHandler) connectionFinished(conn *udpConn) {
 	u.Lock()
-	// Close runs twice per flow; a newer conn may already own this src.
-	if u.udpConns[conn.src] == conn {
-		delete(u.udpConns, conn.src)
-		conn.queue.close()
+	defer u.Unlock()
+	key := u.flowKey(conn.src, conn.dst)
+	if u.udpConns[key] == conn {
+		delete(u.udpConns, key)
+		if !u.routeByDestination {
+			conn.queue.close()
+			return
+		}
+		if u.flowsBySource[conn.src] <= 1 {
+			delete(u.flowsBySource, conn.src)
+		} else {
+			u.flowsBySource[conn.src]--
+		}
+		conn.queue.discard()
 	}
-	u.Unlock()
+}
+
+// close releases queued packets, wakes pending readers and prevents new flows.
+func (u *udpConnectionHandler) close() {
+	u.Lock()
+	defer u.Unlock()
+	for _, conn := range u.udpConns {
+		conn.queue.discard()
+	}
+	u.udpConns = nil
+	u.flowsBySource = nil
 }
 
 // udp connection abstraction
@@ -194,11 +228,12 @@ const udpQueueLimit = 1024
 // channel of the same bound it only allocates for packets actually queued, so
 // the many idle flows kept until the idle timeout cost next to nothing.
 type packetQueue struct {
-	mu     sync.Mutex
-	items  []*buf.Buffer
-	limit  int
-	notify chan struct{}
-	closed bool
+	mu         sync.Mutex
+	items      []*buf.Buffer
+	limit      int
+	notify     chan struct{}
+	closed     bool
+	totalBytes *atomic.Int64
 }
 
 func newPacketQueue(limit int) *packetQueue {
@@ -211,6 +246,13 @@ func (q *packetQueue) push(b *buf.Buffer) bool {
 	defer q.mu.Unlock()
 	if q.closed || len(q.items) >= q.limit {
 		return false
+	}
+	if q.totalBytes != nil {
+		charge := int64(max(b.Len(), buf.Size))
+		if q.totalBytes.Add(charge) > maxQueuedUDPBytes {
+			q.totalBytes.Add(-charge)
+			return false
+		}
 	}
 	q.items = append(q.items, b)
 	select {
@@ -226,6 +268,9 @@ func (q *packetQueue) pop() (*buf.Buffer, bool) {
 		q.mu.Lock()
 		if len(q.items) > 0 {
 			b := q.items[0]
+			if q.totalBytes != nil {
+				q.totalBytes.Add(-int64(max(b.Len(), buf.Size)))
+			}
 			q.items[0] = nil
 			q.items = q.items[1:]
 			if len(q.items) == 0 {
@@ -241,6 +286,20 @@ func (q *packetQueue) pop() (*buf.Buffer, bool) {
 		q.mu.Unlock()
 		<-q.notify
 	}
+}
+
+// A removed TUN flow no longer has a consumer. Release its pending packets.
+func (q *packetQueue) discard() {
+	q.close()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, b := range q.items {
+		if q.totalBytes != nil {
+			q.totalBytes.Add(-int64(max(b.Len(), buf.Size)))
+		}
+		b.Release()
+	}
+	q.items = nil
 }
 
 func (q *packetQueue) close() {

@@ -11,6 +11,7 @@ import (
 )
 
 type Rule struct {
+	identity  byte
 	Tag       string
 	RuleTag   string
 	Balancer  *Balancer

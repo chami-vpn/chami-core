@@ -117,6 +117,7 @@ func NewStack(ctx context.Context, options StackOptions, handler ConnectionHandl
 	if handler != nil {
 		s.handle = handler.HandleConnection
 		s.udp = newUdpConnectionHandler(s.handle, s.writeUDP)
+		_, s.udp.routeByDestination = handler.(*Handler)
 	}
 	return s, nil
 }
@@ -151,7 +152,7 @@ func (s *stack) Close() error {
 	// the UDP flows the other side opened are in neither conns nor sockets; end them too, or their
 	// dispatches and what they hold survive the instance
 	if s.udp != nil {
-		s.udp.closeAll()
+		s.udp.close()
 	}
 	return nil
 }

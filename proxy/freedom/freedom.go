@@ -109,6 +109,7 @@ type Firewall struct {
 
 // Handler handles Freedom connections.
 type Handler struct {
+	tunMappings     udpMappings
 	policyManager   policy.Manager
 	config          *Config
 	firewall        []*Firewall
@@ -431,6 +432,17 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	}
 
 	defer conn.Close()
+	// The dialer and final rules have accepted this destination. Only reuse
+	// the local endpoint when both dispatches have the same direct semantics.
+	if destination.Network == net.Network_UDP && ob.FixedUDPRoute != nil && inbound != nil && inbound.TUNScope != nil &&
+		ob.OriginalTarget == destination && destination.Address.Family().IsIP() && !h.usesDialerProxy &&
+		h.config.DestinationOverride == nil && len(h.config.Noises) == 0 {
+		if packet, ok := stat.TryUnwrapStatsConn(conn).(*net.PacketConnWrapper); ok && net.DestinationFromAddr(packet.RemoteAddr()) == destination {
+			if release := h.tunMappings.join(packet, inbound, ob); release != nil {
+				defer release()
+			}
+		}
+	}
 	errors.LogInfo(ctx, "connection opened to ", destination, ", local endpoint ", conn.LocalAddr(), ", remote endpoint ", conn.RemoteAddr())
 
 	var newCtx context.Context
