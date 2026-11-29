@@ -25,6 +25,7 @@ import (
 
 // Handler is managing object that tie together tun interface, ip stack and dispatch connections to the routing
 type Handler struct {
+	scope byte
 	// ctx is detached from the instance's; cancel ends it, and with it every dispatch started from it,
 	// when the handler closes, since nothing else would
 	ctx             context.Context
@@ -234,6 +235,9 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 		},
 	}
 
+	if destination.Network == net.Network_UDP {
+		inbound.TUNScope = &t.scope
+	}
 	ctx = session.ContextWithInbound(ctx, &inbound)
 	ctx = session.ContextWithContent(ctx, &session.Content{
 		SniffingRequest: t.sniffingRequest,

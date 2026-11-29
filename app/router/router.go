@@ -32,6 +32,7 @@ type Router struct {
 
 // Route is an implementation of routing.Route.
 type Route struct {
+	fixedUDPRoute *byte
 	routing.Context
 	outboundGroupTags []string
 	outboundTag       string
@@ -77,7 +78,11 @@ func (r *Router) PickRoute(ctx routing.Context) (routing.Route, error) {
 	if rule.Webhook != nil {
 		rule.Webhook.Fire(originalCtx, tag)
 	}
-	return &Route{Context: ctx, outboundTag: tag, ruleTag: rule.RuleTag}, nil
+	route := &Route{Context: ctx, outboundTag: tag, ruleTag: rule.RuleTag}
+	if rule.Balancer == nil {
+		route.fixedUDPRoute = &rule.identity
+	}
+	return route, nil
 }
 
 // AddRule implements routing.Router.
@@ -266,6 +271,9 @@ func (r *Router) Close() error {
 func (*Router) Type() interface{} {
 	return routing.RouterType()
 }
+
+// FixedUDPRoute identifies the matched rule only when it names a fixed outbound.
+func (r *Route) FixedUDPRoute() *byte { return r.fixedUDPRoute }
 
 // GetOutboundGroupTags implements routing.Route.
 func (r *Route) GetOutboundGroupTags() []string {

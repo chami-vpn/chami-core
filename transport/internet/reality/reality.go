@@ -139,7 +139,7 @@ func (c *UConn) VerifyPeerCertificate(rawCerts [][]byte, verifiedChains [][]*x50
 	return nil
 }
 
-func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destination) (net.Conn, error) {
+func clientHandshake(c net.Conn, config *Config, ctx context.Context, dest net.Destination) (*UConn, error) {
 	localAddr := c.LocalAddr().String()
 	uConn := &UConn{
 		Config: config,
@@ -201,13 +201,25 @@ func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destinati
 	if err := uConn.HandshakeContext(ctx); err != nil {
 		return nil, err
 	}
+	return uConn, nil
+}
+
+func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destination) (net.Conn, error) {
+	uConn, err := clientHandshake(c, config, ctx, dest)
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	localAddr := c.LocalAddr().String()
 	if config.Show {
 		fmt.Printf("REALITY localAddr: %v\tuConn.Verified: %v\n", localAddr, uConn.Verified)
 	}
 	if !uConn.Verified {
 		errors.LogError(ctx, "REALITY: received real certificate (potential MITM or redirection)")
 		go func() {
+			defer c.Close()
 			client := &http.Client{
+				Timeout: 30 * time.Second,
 				Transport: &http2.Transport{
 					DialTLSContext: func(ctx context.Context, network, addr string, cfg *gotls.Config) (net.Conn, error) {
 						if config.Show {
@@ -289,10 +301,11 @@ func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destinati
 			}
 			get(true)
 			concurrency := int(crypto.RandBetween(config.SpiderY[2], config.SpiderY[3]))
+			var requests sync.WaitGroup
 			for i := 0; i < concurrency; i++ {
-				go get(false)
+				requests.Go(func() { get(false) })
 			}
-			// Do not close the connection
+			requests.Wait()
 		}()
 		time.Sleep(time.Duration(crypto.RandBetween(config.SpiderY[8], config.SpiderY[9])) * time.Millisecond) // return
 		return nil, errors.New("REALITY: processed invalid connection")
