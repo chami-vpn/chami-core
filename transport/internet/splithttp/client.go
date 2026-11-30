@@ -38,16 +38,21 @@ func (c *DefaultDialerClient) IsClosed() bool {
 	return c.closed.Load()
 }
 
-func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessionId string, body io.Reader, uploadOnly bool) (wrc io.ReadCloser, remoteAddr, localAddr net.Addr, err error) {
-	// this is done when the TCP/UDP connection to the server was established,
-	// and we can unblock the Dial function and print correct net addresses in
-	// logs
-	gotConn := done.New()
+func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessionId string, body io.Reader, uploadOnly bool) (io.ReadCloser, net.Addr, net.Addr, error) {
+	type dialResult struct {
+		remote, local net.Addr
+		err           error
+	}
+	ready := make(chan dialResult, 1)
+	signal := func(r dialResult) {
+		select {
+		case ready <- r:
+		default:
+		}
+	}
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn: func(connInfo httptrace.GotConnInfo) {
-			remoteAddr = connInfo.Conn.RemoteAddr()
-			localAddr = connInfo.Conn.LocalAddr()
-			gotConn.Close()
+		GotConn: func(info httptrace.GotConnInfo) {
+			signal(dialResult{remote: info.Conn.RemoteAddr(), local: info.Conn.LocalAddr()})
 		},
 	})
 
@@ -55,22 +60,22 @@ func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessio
 	if body != nil {
 		method = c.transportConfig.GetNormalizedUplinkHTTPMethod() // stream-up/one
 	}
-	req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), method, url, body)
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		errors.LogInfoInner(ctx, err, "failed to create HTTP request for "+url)
 		return nil, nil, nil, err
 	}
 	c.transportConfig.FillStreamRequest(req, sessionId, "")
 
-	wrc = &WaitReadCloser{wait: done.New()}
+	wrc := &WaitReadCloser{wait: done.New()}
 	go func() {
 		resp, err := c.client.Do(req)
 		if err != nil {
-			if !uploadOnly { // stream-down is enough
+			if !uploadOnly && ctx.Err() == nil {
 				c.closed.Store(true)
 				errors.LogInfoInner(ctx, err, "failed to "+method+" "+url)
 			}
-			gotConn.Close()
+			signal(dialResult{err: err})
 			common.Close(body)
 			wrc.Close()
 			return
@@ -85,20 +90,23 @@ func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessio
 			wrc.Close()
 			return
 		}
-		wrc.(*WaitReadCloser).Set(resp.Body)
+		wrc.Set(resp.Body)
 	}()
 
-	<-gotConn.Wait()
-	return
+	select {
+	case <-ctx.Done():
+		return nil, nil, nil, ctx.Err()
+	case r := <-ready:
+		if r.err != nil {
+			return nil, nil, nil, r.err
+		}
+		return wrc, r.remote, r.local, nil
+	}
 }
 
 func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessionId string, seqStr string, payload buf.MultiBuffer) error {
 	method := c.transportConfig.GetNormalizedUplinkHTTPMethod()
-	requestCtx := context.WithoutCancel(ctx)
-	if c.packetTransport != nil {
-		requestCtx = ctx
-	}
-	req, err := http.NewRequestWithContext(requestCtx, method, url, nil)
+	req, err := http.NewRequestWithContext(ctx, method, url, nil)
 	if err != nil {
 		buf.ReleaseMulti(payload)
 		return err
@@ -116,7 +124,7 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 		resp, err = c.client.Do(req)
 	}
 	if err != nil {
-		if requestCtx.Err() == nil {
+		if ctx.Err() == nil {
 			c.closed.Store(true)
 		}
 		return err
