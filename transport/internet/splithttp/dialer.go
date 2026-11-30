@@ -309,7 +309,7 @@ func init() {
 	common.Must(internet.RegisterTransportDialer(protocolName, Dial))
 }
 
-func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (stat.Connection, error) {
+func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (result stat.Connection, dialErr error) {
 	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 
@@ -433,6 +433,9 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	}
 	var closed atomic.Int32
 
+	// The caller owns setup; a successfully returned connection owns the requests.
+	streamCtx, cancelStreams := context.WithCancel(context.WithoutCancel(ctx))
+	stopDialCancel := context.AfterFunc(ctx, cancelStreams)
 	reader, writer := io.Pipe()
 	conn := splitConn{
 		writer: writer,
@@ -440,6 +443,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 			if closed.Add(1) > 1 {
 				return
 			}
+			cancelStreams()
 			if xmuxClient != nil {
 				xmuxClient.DoneRunning()
 			}
@@ -449,13 +453,23 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		},
 	}
 
+	defer func() {
+		stopDialCancel()
+		if err := ctx.Err(); err != nil {
+			result, dialErr = nil, err
+		}
+		if dialErr != nil {
+			conn.Close()
+		}
+	}()
+
 	if mode == "stream-one" {
 		requestURL.Path = transportConfiguration.GetNormalizedPath()
 		if xmuxClient != nil {
 			xmuxClient.LeftRequests.Add(-1)
 		}
-		conn.reader, conn.remoteAddr, conn.localAddr, err = httpClient.OpenStream(ctx, requestURL.String(), sessionId, reader, false)
-		if err != nil { // browser dialer only
+		conn.reader, conn.remoteAddr, conn.localAddr, err = httpClient.OpenStream(streamCtx, requestURL.String(), sessionId, reader, false)
+		if err != nil {
 			return nil, err
 		}
 		return stat.Connection(&conn), nil
@@ -463,8 +477,8 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		if xmuxClient2 != nil {
 			xmuxClient2.LeftRequests.Add(-1)
 		}
-		conn.reader, conn.remoteAddr, conn.localAddr, err = httpClient2.OpenStream(ctx, requestURL2.String(), sessionId, nil, false)
-		if err != nil { // browser dialer only
+		conn.reader, conn.remoteAddr, conn.localAddr, err = httpClient2.OpenStream(streamCtx, requestURL2.String(), sessionId, nil, false)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -472,8 +486,8 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		if xmuxClient != nil {
 			xmuxClient.LeftRequests.Add(-1)
 		}
-		_, _, _, err = httpClient.OpenStream(ctx, requestURL.String(), sessionId, reader, true)
-		if err != nil { // browser dialer only
+		_, _, _, err = httpClient.OpenStream(streamCtx, requestURL.String(), sessionId, reader, true)
+		if err != nil {
 			return nil, err
 		}
 		return stat.Connection(&conn), nil
@@ -496,19 +510,6 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	conn.writer = uploadWriter{
 		uploadPipeWriter,
 		maxUploadSize,
-	}
-
-	// A returned connection owns its uploads even if its dial context expires.
-	// Closing it must also interrupt a pending HTTP/1.1 response.
-	uploadCtx := ctx
-	if client, ok := httpClient.(*DefaultDialerClient); ok && client.packetTransport != nil {
-		var cancelUpload context.CancelFunc
-		uploadCtx, cancelUpload = context.WithCancel(context.WithoutCancel(ctx))
-		onClose := conn.onClose
-		conn.onClose = func() {
-			cancelUpload()
-			onClose()
-		}
 	}
 
 	go func() {
@@ -536,7 +537,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 
 				wroteRequest := done.New()
 
-				ctx := httptrace.WithClientTrace(uploadCtx, &httptrace.ClientTrace{
+				ctx := httptrace.WithClientTrace(streamCtx, &httptrace.ClientTrace{
 					WroteRequest: func(httptrace.WroteRequestInfo) {
 						wroteRequest.Close()
 					},

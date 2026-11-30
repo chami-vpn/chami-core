@@ -28,7 +28,10 @@ func (c *splitConn) Close() error {
 	}
 
 	err := c.writer.Close()
-	err2 := c.reader.Close()
+	var err2 error
+	if c.reader != nil {
+		err2 = c.reader.Close()
+	}
 	if err != nil {
 		return err
 	}
