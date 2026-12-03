@@ -1,8 +1,11 @@
 package tls_test
 
 import (
+	"bytes"
 	gotls "crypto/tls"
 	"crypto/x509"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -95,5 +98,66 @@ func BenchmarkCertificateIssuing(b *testing.B) {
 		})
 		delete(tlsConfig.NameToCertificate, "www.example.com")
 		tlsConfig.Certificates = tlsConfig.Certificates[:lenCerts]
+	}
+}
+
+func TestServerCertificateReload(t *testing.T) {
+	initial, _ := cert.MustGenerate(nil, cert.DNSNames("before.test"))
+	rotated, _ := cert.MustGenerate(nil, cert.DNSNames("after.test"))
+	entry := ParseCertificate(initial)
+	initialPEM, _ := initial.ToPEM()
+	replacement, key := rotated.ToPEM()
+	dir := t.TempDir()
+	entry.CertificatePath = filepath.Join(dir, "server.pem")
+	entry.KeyPath = filepath.Join(dir, "server.key")
+	entry.OcspStapling = 1 // one-second refresh; synthetic certificates have no OCSP URL
+	if err := os.WriteFile(entry.CertificatePath, entry.Certificate, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entry.KeyPath, entry.Key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := &Config{Certificate: []*Certificate{entry}, RejectUnknownSni: true}
+	first, second := config.GetTLSConfig(), config.GetTLSConfig()
+	before := &gotls.ClientHelloInfo{ServerName: "before.test"}
+	after := &gotls.ClientHelloInfo{ServerName: "after.test"}
+	old, err := first.GetCertificate(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A non-atomic file replacement must not displace a working pair.
+	if err := os.WriteFile(entry.CertificatePath, replacement, 0600); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(1250 * time.Millisecond)
+	for time.Now().Before(until) {
+		for _, cfg := range []*gotls.Config{first, second} {
+			if _, err := cfg.GetCertificate(before); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(time.Millisecond * 10)
+	}
+	if err := os.WriteFile(entry.KeyPath, key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cfg := range []*gotls.Config{first, second} {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			pair, err := cfg.GetCertificate(after)
+			if err == nil && bytes.Equal(pair.Certificate[0], rotated.Certificate) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("new certificate was not published")
+			}
+			time.Sleep(time.Millisecond * 10)
+		}
+		if _, err := cfg.GetCertificate(before); err == nil {
+			t.Fatal("old SNI still accepted")
+		}
+	}
+	if !bytes.Equal(old.Certificate[0], initial.Certificate) || !bytes.Equal(entry.Certificate, initialPEM) {
+		t.Fatal("reload changed a previously returned handshake certificate or the input configuration")
 	}
 }
