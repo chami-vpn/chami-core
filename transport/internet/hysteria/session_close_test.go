@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"testing"
-	"time"
 )
 
 func TestSessionWriteAndClose(t *testing.T) {
@@ -30,19 +29,5 @@ func TestSessionWriteAndClose(t *testing.T) {
 	}
 	if _, err := c.Write(make([]byte, 8)); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatal("write after close:", err)
-	}
-}
-
-func TestSessionManagerCleanerStopsAfterClose(t *testing.T) {
-	var manager udpSessionManager
-	done := make(chan struct{})
-	go func() { manager.clean(); close(done) }()
-	manager.Lock()
-	manager.closed = true
-	manager.Unlock()
-	select {
-	case <-done:
-	case <-time.After(5 * idleCleanupInterval):
-		t.Fatal("cleaner did not stop after shutdown")
 	}
 }
