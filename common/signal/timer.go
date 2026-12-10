@@ -3,7 +3,6 @@ package signal
 import (
 	"context"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -15,12 +14,11 @@ type ActivityUpdater interface {
 }
 
 type ActivityTimer struct {
-	mu        sync.RWMutex
+	mu        sync.Mutex
 	updated   chan struct{}
 	checkTask *task.Periodic
 	onTimeout func()
-	consumed  atomic.Bool
-	once      sync.Once
+	stopped   bool
 }
 
 func (t *ActivityTimer) Update() {
@@ -30,44 +28,42 @@ func (t *ActivityTimer) Update() {
 	}
 }
 
-func (t *ActivityTimer) check() error {
-	select {
-	case <-t.updated:
-	default:
-		t.finish()
+// A nil source requests immediate cancellation; a periodic check may only
+// consume activity or expire the timer while its own schedule is current.
+func (t *ActivityTimer) expire(source *task.Periodic) {
+	t.mu.Lock()
+	if t.stopped || (source != nil && t.checkTask != source) {
+		t.mu.Unlock()
+		return
 	}
-	return nil
-}
-
-func (t *ActivityTimer) finish() {
-	t.once.Do(func() {
-		t.consumed.Store(true)
-		t.mu.Lock()
-		defer t.mu.Unlock()
-
-		common.CloseIfExists(t.checkTask)
-		t.onTimeout()
-	})
+	if source != nil {
+		select {
+		case <-t.updated:
+			t.mu.Unlock()
+			return
+		default:
+		}
+	}
+	t.stopped = true
+	common.CloseIfExists(t.checkTask)
+	t.mu.Unlock()
+	t.onTimeout()
 }
 
 func (t *ActivityTimer) SetTimeout(timeout time.Duration) {
-	if t.consumed.Load() {
-		return
-	}
 	if timeout == 0 {
-		t.finish()
+		t.expire(nil)
 		return
 	}
-
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	// double check, just in case
-	if t.consumed.Load() {
+	if t.stopped {
 		return
 	}
-	newCheckTask := &task.Periodic{
-		Interval: timeout,
-		Execute:  t.check,
+	newCheckTask := &task.Periodic{Interval: timeout}
+	newCheckTask.Execute = func() error {
+		t.expire(newCheckTask)
+		return nil
 	}
 	common.CloseIfExists(t.checkTask)
 	select {
