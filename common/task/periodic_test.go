@@ -1,6 +1,7 @@
 package task_test
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -9,28 +10,28 @@ import (
 )
 
 func TestPeriodicTaskStop(t *testing.T) {
-	value := 0
+	var value atomic.Int32
 	task := &Periodic{
 		Interval: time.Second * 2,
 		Execute: func() error {
-			value++
+			value.Add(1)
 			return nil
 		},
 	}
 	common.Must(task.Start())
 	time.Sleep(time.Second * 5)
 	common.Must(task.Close())
-	if value != 2 {
-		t.Fatal("expected 2, but got ", value)
+	if got := value.Load(); got != 2 {
+		t.Fatal("expected 2, but got ", got)
 	}
 	time.Sleep(time.Second * 4)
-	if value != 2 {
-		t.Fatal("expected 2, but got ", value)
+	if got := value.Load(); got != 2 {
+		t.Fatal("expected 2, but got ", got)
 	}
 	common.Must(task.Start())
 	time.Sleep(time.Second * 3)
-	if value != 3 {
-		t.Fatal("Expected 3, but ", value)
+	if got := value.Load(); got != 3 {
+		t.Fatal("Expected 3, but ", got)
 	}
 	common.Must(task.Close())
 }
