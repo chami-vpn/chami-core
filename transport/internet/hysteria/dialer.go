@@ -229,6 +229,7 @@ func (c *client) dial(ctx context.Context) error {
 		next: 1,
 	}
 	go c.udpSM.run()
+	go watchConnectionProgress(conn)
 
 	return nil
 }
