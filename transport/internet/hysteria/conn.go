@@ -17,9 +17,10 @@ import (
 )
 
 type interConn struct {
-	stream *quic.Stream
-	local  net.Addr
-	remote net.Addr
+	session *clientSession
+	stream  *quic.Stream
+	local   net.Addr
+	remote  net.Addr
 
 	client bool
 	user   *protocol.MemoryUser
@@ -56,6 +57,10 @@ func (c *interConn) Write(b []byte) (int, error) {
 func (c *interConn) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.session != nil {
+		c.session.streams.Add(-1)
+		c.session = nil
+	}
 	select {
 	case c.lock <- struct{}{}:
 		defer c.unlock()

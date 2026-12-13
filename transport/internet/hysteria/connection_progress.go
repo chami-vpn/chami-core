@@ -34,7 +34,8 @@ func (p *connectionProgress) stalled(now time.Time, stats quic.ConnectionStats) 
 	return now.Sub(p.unansweredSince) >= unansweredTrafficTimeout
 }
 
-func watchConnectionProgress(conn *quic.Conn) {
+func (s *clientSession) watchConnectionProgress() {
+	conn := s.conn
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
@@ -44,11 +45,14 @@ func watchConnectionProgress(conn *quic.Conn) {
 		case <-conn.Context().Done():
 			return
 		case now := <-ticker.C:
-			if progress.stalled(now, conn.ConnectionStats()) {
-				// Closing this connection leaves the manager free to redial on
-				// the next request, without replaying traffic from closed streams.
-				_ = conn.CloseWithError(closeErrCodeOK, "")
-				return
+			stats := conn.ConnectionStats()
+			received := stats.PacketsReceived != progress.previous.PacketsReceived
+			if progress.stalled(now, stats) {
+				// Silence may be a temporary outage. Redirect the next dial
+				// without aborting streams that QUIC can still recover.
+				s.stalled.Store(true)
+			} else if received {
+				s.stalled.Store(false)
 			}
 		}
 	}
