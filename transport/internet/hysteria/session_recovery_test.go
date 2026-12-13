@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"io"
 	"net"
 	"net/http"
 	"sync/atomic"
@@ -18,7 +19,8 @@ import (
 
 // Use real authenticated QUIC sessions but inject the stall signal so this
 // test doesn't depend on packet timing or a five-second sleep.
-func TestSessionRecovery(t *testing.T) {
+func newRecoveryClient(t *testing.T) (*client, context.Context, *atomic.Bool) {
+	t.Helper()
 	key, _ := cert.MustGenerate(nil)
 	var reject atomic.Bool
 	srv := &http3.Server{
@@ -36,18 +38,23 @@ func TestSessionRecovery(t *testing.T) {
 		}),
 	}
 	pc := common.Must2(net.ListenPacket("udp", "127.0.0.1:0"))
-	defer pc.Close()
-	defer srv.Close()
+	t.Cleanup(func() { pc.Close() })
+	t.Cleanup(func() { srv.Close() })
 	go srv.Serve(pc)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	c := &client{
 		lock:      make(chan struct{}, 1),
 		dest:      xnet.DestinationFromAddr(pc.LocalAddr()),
 		config:    &Config{Auth: "fixture"},
 		tlsConfig: &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h3"}},
 	}
-	defer c.clean(true)
+	t.Cleanup(func() { c.clean(true) })
+	return c, ctx, &reject
+}
+
+func TestSessionRecovery(t *testing.T) {
+	c, ctx, reject := newRecoveryClient(t)
 	first := common.Must2(c.tcp(ctx))
 	defer first.Close()
 	datagram := common.Must2(c.udp(ctx))
@@ -99,5 +106,57 @@ func TestSessionRecovery(t *testing.T) {
 	c.clean(true)
 	if previous.status() != StatusInactive || last.status() != StatusInactive || c.draining != nil || c.current != nil {
 		t.Fatal("shutdown left a session running")
+	}
+}
+
+func TestSessionRecoveryMixedFlows(t *testing.T) {
+	c, ctx, reject := newRecoveryClient(t)
+	first := common.Must2(c.tcp(ctx))
+	defer first.Close()
+	original := c.current
+	a := common.Must2(c.udp(ctx))
+	b := common.Must2(c.udp(ctx))
+	original.markStalled()
+	original.markStalled()
+	for _, flow := range []*InterConn{a.(*InterConn), b.(*InterConn)} {
+		if !flow.closed.Load() {
+			t.Fatal("stalled UDP flow still bound")
+		}
+		if _, err := flow.Read(make([]byte, 16)); err != io.EOF {
+			t.Fatalf("read after stall: %v", err)
+		}
+		if _, err := flow.Write(make([]byte, 16)); err != io.ErrClosedPipe {
+			t.Fatalf("write after stall: %v", err)
+		}
+		flow.Close()
+	}
+	if _, err := original.udp(); err == nil {
+		t.Fatal("stalled session accepted a new datagram flow")
+	}
+	c.clean(false)
+	if original.status() != StatusActive {
+		t.Fatal("UDP reset closed TCP")
+	}
+	second := common.Must2(c.tcp(ctx))
+	defer second.Close()
+	replacement := c.current
+	if replacement == original || c.draining != original {
+		t.Fatal("missing replacement")
+	}
+	// A reply arrived on the original connection before the second outage.
+	original.stalled.Store(false)
+	replacement.markStalled()
+	reject.Store(true)
+	resumed := common.Must2(c.udp(ctx))
+	defer resumed.Close()
+	if c.current != original || c.draining != replacement || original.status() != StatusActive || replacement.status() != StatusActive {
+		t.Fatal("failed to reuse recovered session")
+	}
+	if resumed.(*InterConn).id == a.(*InterConn).id {
+		t.Fatal("reused a stale flow ID")
+	}
+	c.clean(true)
+	if original.status() != StatusInactive || replacement.status() != StatusInactive {
+		t.Fatal("shutdown left sessions open")
 	}
 }

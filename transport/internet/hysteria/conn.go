@@ -243,11 +243,12 @@ func (m *udpSessionManager) run() {
 	}
 }
 
-func (m *udpSessionManager) udp() (*InterConn, error) {
+func (s *clientSession) udp() (*InterConn, error) {
+	m := s.udpSM
 	m.Lock()
 	defer m.Unlock()
 
-	if m.closed {
+	if m.closed || s.stalled.Load() {
 		return nil, errors.New("closed")
 	}
 

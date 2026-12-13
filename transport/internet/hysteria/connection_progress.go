@@ -34,6 +34,21 @@ func (p *connectionProgress) stalled(now time.Time, stats quic.ConnectionStats) 
 	return now.Sub(p.unansweredSince) >= unansweredTrafficTimeout
 }
 
+// UDP flows are bound to this QUIC connection. End them so the next
+// packet can dial again, without cancelling recoverable TCP streams.
+// Serialize with udp() and feed() and leave the manager reusable.
+func (s *clientSession) markStalled() {
+	m := s.udpSM
+	m.Lock()
+	defer m.Unlock()
+	if s.stalled.Swap(true) {
+		return
+	}
+	for _, flow := range m.m {
+		m.close(flow)
+	}
+}
+
 func (s *clientSession) watchConnectionProgress() {
 	conn := s.conn
 	ticker := time.NewTicker(time.Second)
@@ -50,7 +65,7 @@ func (s *clientSession) watchConnectionProgress() {
 			if progress.stalled(now, stats) {
 				// Silence may be a temporary outage. Redirect the next dial
 				// without aborting streams that QUIC can still recover.
-				s.stalled.Store(true)
+				s.markStalled()
 			} else if received {
 				s.stalled.Store(false)
 			}

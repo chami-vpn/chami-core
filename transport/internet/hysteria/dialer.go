@@ -89,15 +89,22 @@ func (c *client) dial(ctx context.Context) error {
 		if !c.current.stalled.Load() {
 			return nil
 		}
-		// Bound resource use to two sessions, even on repeated outages.
-		// Leave the current one intact if the replacement handshake fails.
-		if c.draining != nil {
-			c.draining.close()
-			c.draining = nil
-		}
 	case StatusInactive:
 		c.current.close()
 		c.current = nil
+	}
+
+	// A draining connection has already authenticated with this same
+	// server. If it started receiving packets again, reuse it instead
+	// of killing its live streams to make room for a third connection.
+	if c.draining.status() == StatusActive && !c.draining.stalled.Load() {
+		c.current, c.draining = c.draining, c.current
+		return nil
+	}
+	// Evict only when both slots are occupied and neither can serve.
+	if c.current != nil && c.draining != nil {
+		c.draining.close()
+		c.draining = nil
 	}
 
 	quicParams := c.quicParams
@@ -306,7 +313,7 @@ func (c *client) udp(ctx context.Context) (stat.Connection, error) {
 		return nil, err
 	}
 
-	return c.current.udpSM.udp()
+	return c.current.udp()
 }
 
 func (c *client) clean(force bool) {
