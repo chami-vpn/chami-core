@@ -546,8 +546,15 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 				seqStr := strconv.FormatInt(seq, 10)
 				seq += 1
 
+				var delay time.Duration
 				if scMinPostsIntervalMs.From > 0 {
-					time.Sleep(time.Duration(scMinPostsIntervalMs.rand())*time.Millisecond - time.Since(lastWrite))
+					delay = time.Duration(scMinPostsIntervalMs.rand())*time.Millisecond - time.Since(lastWrite)
+				}
+				if !waitForPost(streamCtx, delay) {
+					buf.ReleaseMulti(chunk)
+					buf.ReleaseMulti(remainder)
+					uploadPipeReader.Interrupt()
+					return
 				}
 
 				lastWrite = time.Now()
@@ -587,6 +594,20 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	}()
 
 	return stat.Connection(&conn), nil
+}
+
+// waitForPost preserves packet pacing while allowing Close to stop a pending upload.
+func waitForPost(ctx context.Context, delay time.Duration) bool {
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+		}
+	}
+	return ctx.Err() == nil
 }
 
 // A wrapper around pipe that ensures the size limit is exactly honored.

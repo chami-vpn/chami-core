@@ -36,11 +36,7 @@ func (c *splitConn) Close() error {
 		return err
 	}
 
-	if err2 != nil {
-		return err
-	}
-
-	return nil
+	return err2
 }
 
 func (c *splitConn) LocalAddr() net.Addr {
