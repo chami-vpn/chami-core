@@ -179,8 +179,8 @@ type ConnMetadata struct {
 type Connection struct {
 	meta       ConnMetadata
 	closer     io.Closer
-	rd         time.Time
-	wd         time.Time // write deadline
+	rd         ioDeadline
+	wd         ioDeadline
 	since      int64
 	dataInput  *signal.Notifier
 	dataOutput *signal.Notifier
@@ -274,41 +274,66 @@ func (c *Connection) ReadMultiBuffer() (buf.MultiBuffer, error) {
 			return nil, io.EOF
 		}
 
-		if err := c.waitForDataInput(); err != nil {
+		if err := c.rd.wait(c.dataInput.Wait()); err != nil {
 			return nil, err
 		}
 	}
 }
 
-func (c *Connection) waitForDataInput() error {
+type ioDeadline struct {
+	mu      sync.Mutex
+	at      time.Time
+	changed chan struct{}
+}
+
+func (d *ioDeadline) set(t time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.at = t
+	// Wake all pending operations without consuming a data notification.
+	if d.changed != nil {
+		close(d.changed)
+		d.changed = nil
+	}
+}
+
+func (d *ioDeadline) wait(ready <-chan struct{}) error {
 	for i := 0; i < 16; i++ {
 		select {
-		case <-c.dataInput.Wait():
+		case <-ready:
 			return nil
 		default:
 			runtime.Gosched()
 		}
 	}
 
-	duration := time.Second * 16
-	if !c.rd.IsZero() {
-		duration = time.Until(c.rd)
-		if duration < 0 {
-			return ErrIOTimeout
-		}
+	d.mu.Lock()
+	if d.changed == nil {
+		d.changed = make(chan struct{})
 	}
+	at, changed := d.at, d.changed
+	d.mu.Unlock()
 
+	duration := 16 * time.Second
+	if !at.IsZero() {
+		duration = time.Until(at)
+	}
 	timeout := time.NewTimer(duration)
 	defer timeout.Stop()
 
 	select {
-	case <-c.dataInput.Wait():
+	case <-ready:
+	case <-changed:
+		// The caller retries I/O and waits again with the new deadline.
 	case <-timeout.C:
-		if !c.rd.IsZero() && c.rd.Before(time.Now()) {
+		// The old timer and a deadline update can be ready together.
+		d.mu.Lock()
+		expired := d.changed == changed && !at.IsZero()
+		d.mu.Unlock()
+		if expired {
 			return ErrIOTimeout
 		}
 	}
-
 	return nil
 }
 
@@ -328,42 +353,10 @@ func (c *Connection) Read(b []byte) (int, error) {
 			return nBytes, nil
 		}
 
-		if err := c.waitForDataInput(); err != nil {
+		if err := c.rd.wait(c.dataInput.Wait()); err != nil {
 			return 0, err
 		}
 	}
-}
-
-func (c *Connection) waitForDataOutput() error {
-	for i := 0; i < 16; i++ {
-		select {
-		case <-c.dataOutput.Wait():
-			return nil
-		default:
-			runtime.Gosched()
-		}
-	}
-
-	duration := time.Second * 16
-	if !c.wd.IsZero() {
-		duration = time.Until(c.wd)
-		if duration < 0 {
-			return ErrIOTimeout
-		}
-	}
-
-	timeout := time.NewTimer(duration)
-	defer timeout.Stop()
-
-	select {
-	case <-c.dataOutput.Wait():
-	case <-timeout.C:
-		if !c.wd.IsZero() && c.wd.Before(time.Now()) {
-			return ErrIOTimeout
-		}
-	}
-
-	return nil
 }
 
 // Write implements io.Writer.
@@ -422,7 +415,7 @@ func (c *Connection) writeMultiBufferInternal(reader io.Reader) error {
 			updatePending = false
 		}
 
-		if err := c.waitForDataOutput(); err != nil {
+		if err := c.wd.wait(c.dataOutput.Wait()); err != nil {
 			return err
 		}
 	}
@@ -510,7 +503,7 @@ func (c *Connection) SetReadDeadline(t time.Time) error {
 	if c == nil || c.State() != StateActive {
 		return ErrClosedConnection
 	}
-	c.rd = t
+	c.rd.set(t)
 	return nil
 }
 
@@ -519,7 +512,7 @@ func (c *Connection) SetWriteDeadline(t time.Time) error {
 	if c == nil || c.State() != StateActive {
 		return ErrClosedConnection
 	}
-	c.wd = t
+	c.wd.set(t)
 	return nil
 }
 
