@@ -8,7 +8,6 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
-	"github.com/xtls/xray-core/common/signal/done"
 )
 
 type HunkConn interface {
@@ -24,16 +23,15 @@ type StreamCloser interface {
 }
 
 type HunkReaderWriter struct {
-	hc     HunkConn
-	cancel context.CancelFunc
-	done   *done.Instance
+	hc HunkConn
+	streamState
 
 	buf   []byte
 	index int
 }
 
 func NewHunkReadWriter(hc HunkConn, cancel context.CancelFunc) *HunkReaderWriter {
-	return &HunkReaderWriter{hc, cancel, done.New(), nil, 0}
+	return &HunkReaderWriter{hc: hc, streamState: streamState{cancel: cancel}}
 }
 
 func NewHunkConn(hc HunkConn, cancel context.CancelFunc, trustedXForwardedFor []string) net.Conn {
@@ -66,7 +64,7 @@ func (h *HunkReaderWriter) forceFetch() error {
 }
 
 func (h *HunkReaderWriter) Read(buf []byte) (int, error) {
-	if h.done.Done() {
+	if h.closed.Load() {
 		return 0, io.EOF
 	}
 
@@ -82,7 +80,7 @@ func (h *HunkReaderWriter) Read(buf []byte) (int, error) {
 }
 
 func (h *HunkReaderWriter) ReadMultiBuffer() (buf.MultiBuffer, error) {
-	if h.done.Done() {
+	if h.closed.Load() {
 		return nil, io.EOF
 	}
 	if h.index >= len(h.buf) {
@@ -106,7 +104,9 @@ func (h *HunkReaderWriter) ReadMultiBuffer() (buf.MultiBuffer, error) {
 }
 
 func (h *HunkReaderWriter) Write(buf []byte) (int, error) {
-	if h.done.Done() {
+	h.sendMu.Lock()
+	defer h.sendMu.Unlock()
+	if h.closed.Load() {
 		return 0, io.ErrClosedPipe
 	}
 
@@ -118,12 +118,5 @@ func (h *HunkReaderWriter) Write(buf []byte) (int, error) {
 }
 
 func (h *HunkReaderWriter) Close() error {
-	if h.cancel != nil {
-		h.cancel()
-	}
-	if sc, match := h.hc.(StreamCloser); match {
-		return sc.CloseSend()
-	}
-
-	return h.done.Close()
+	return h.close(h.hc)
 }

@@ -8,7 +8,6 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
-	"github.com/xtls/xray-core/common/signal/done"
 )
 
 type MultiHunkConn interface {
@@ -20,15 +19,14 @@ type MultiHunkConn interface {
 }
 
 type MultiHunkReaderWriter struct {
-	hc     MultiHunkConn
-	cancel context.CancelFunc
-	done   *done.Instance
+	hc MultiHunkConn
+	streamState
 
 	buf [][]byte
 }
 
 func NewMultiHunkReadWriter(hc MultiHunkConn, cancel context.CancelFunc) *MultiHunkReaderWriter {
-	return &MultiHunkReaderWriter{hc, cancel, done.New(), nil}
+	return &MultiHunkReaderWriter{hc: hc, streamState: streamState{cancel: cancel}}
 }
 
 func NewMultiHunkConn(hc MultiHunkConn, cancel context.CancelFunc, trustedXForwardedFor []string) net.Conn {
@@ -60,7 +58,7 @@ func (h *MultiHunkReaderWriter) forceFetch() error {
 }
 
 func (h *MultiHunkReaderWriter) ReadMultiBuffer() (buf.MultiBuffer, error) {
-	if h.done.Done() {
+	if h.closed.Load() {
 		return nil, io.EOF
 	}
 
@@ -86,7 +84,9 @@ func (h *MultiHunkReaderWriter) ReadMultiBuffer() (buf.MultiBuffer, error) {
 
 func (h *MultiHunkReaderWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	defer buf.ReleaseMulti(mb)
-	if h.done.Done() {
+	h.sendMu.Lock()
+	defer h.sendMu.Unlock()
+	if h.closed.Load() {
 		return io.ErrClosedPipe
 	}
 
@@ -106,12 +106,5 @@ func (h *MultiHunkReaderWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 }
 
 func (h *MultiHunkReaderWriter) Close() error {
-	if h.cancel != nil {
-		h.cancel()
-	}
-	if sc, match := h.hc.(StreamCloser); match {
-		return sc.CloseSend()
-	}
-
-	return h.done.Close()
+	return h.close(h.hc)
 }
