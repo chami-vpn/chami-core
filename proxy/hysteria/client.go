@@ -30,15 +30,15 @@ type Client struct {
 }
 
 func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
+	if err := config.ValidateServerAddress(); err != nil {
+		return nil, err
+	}
 	v := core.MustFromContext(ctx)
 	p := v.GetFeature(policy.ManagerType()).(policy.Manager)
 
 	streamSettings := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
 	if _, ok := streamSettings.ProtocolSettings.(*hysteria.Config); !ok {
 		return nil, errors.New("not hysteria transport")
-	}
-	if config.Server == nil {
-		return nil, errors.New(`no target server found`)
 	}
 	server, err := protocol.NewServerSpecFromPB(config.Server)
 	if err != nil {

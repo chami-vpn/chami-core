@@ -18,6 +18,7 @@ First planned standalone release of the ChaMi VPN core. Changes are relative to 
 
 ### Hysteria2
 
+- Reject missing and blank server addresses before dialing to prevent a crash on the first connection ([upstream #7557](https://github.com/XTLS/Xray-core/issues/7557)).
 - Recover from stalled QUIC sessions, detach stalled UDP flows and preserve working streams when selecting a replacement session.
 - Allow room for the Hysteria header on full-size UDP payloads. Reject fragment counts above the wire limit of 255 before conversion. This includes the condition addressed by [upstream #7591](https://github.com/XTLS/Xray-core/pull/7591).
 
