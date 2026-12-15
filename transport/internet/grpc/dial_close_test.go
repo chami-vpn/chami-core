@@ -51,16 +51,7 @@ func TestCloseUnblocksRead(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			settings := &internet.MemoryStreamConfig{ProtocolSettings: &Config{ServiceName: encoding.GRPCService_ServiceDesc.ServiceName, MultiMode: mode == "multi"}}
-			defer func() {
-				globalDialerAccess.Lock()
-				key := dialerConf{dest, settings}
-				cc := globalDialerMap[key]
-				delete(globalDialerMap, key)
-				globalDialerAccess.Unlock()
-				if cc != nil {
-					cc.Close()
-				}
-			}()
+			defer settings.Close()
 			open := func() net.Conn {
 				t.Helper()
 				c, err := dialgRPC(ctx, dest, settings)

@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"io"
 	"reflect"
 	"sync"
 	"time"
@@ -33,15 +34,27 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	return stat.Connection(conn), nil
 }
 
-type dialerConf struct {
-	net.Destination
-	*internet.MemoryStreamConfig
+// Streams share a client only within one outbound. Closing its settings
+// retires the pool, including clients with no active RPCs.
+type clientPool struct {
+	mu      sync.Mutex
+	clients map[net.Destination]*grpc.ClientConn
 }
 
-var (
-	globalDialerMap    map[dialerConf]*grpc.ClientConn
-	globalDialerAccess sync.Mutex
-)
+func newClientPool() io.Closer {
+	return &clientPool{clients: make(map[net.Destination]*grpc.ClientConn)}
+}
+
+func (p *clientPool) Close() error {
+	p.mu.Lock()
+	clients := p.clients
+	p.clients = nil
+	p.mu.Unlock()
+	for _, client := range clients {
+		client.Close()
+	}
+	return nil
+}
 
 func dialgRPC(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (net.Conn, error) {
 	grpcSettings := streamSettings.ProtocolSettings.(*Config)
@@ -75,19 +88,24 @@ func dialgRPC(ctx context.Context, dest net.Destination, streamSettings *interne
 }
 
 func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (*grpc.ClientConn, error) {
-	globalDialerAccess.Lock()
-	defer globalDialerAccess.Unlock()
-
-	if globalDialerMap == nil {
-		globalDialerMap = make(map[dialerConf]*grpc.ClientConn)
+	state, err := streamSettings.DialerState(newClientPool)
+	if err != nil {
+		return nil, err
 	}
+	pool := state.(*clientPool)
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	// Close may have retired the pool after DialerState returned.
+	if pool.clients == nil {
+		return nil, io.ErrClosedPipe
+	}
+	if client := pool.clients[dest]; client != nil && client.GetState() != connectivity.Shutdown {
+		return client, nil
+	}
+
 	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 	grpcSettings := streamSettings.ProtocolSettings.(*Config)
-
-	if client, found := globalDialerMap[dialerConf{dest, streamSettings}]; found && client.GetState() != connectivity.Shutdown {
-		return client, nil
-	}
 
 	dialOptions := []grpc.DialOption{
 		grpc.WithConnectParams(grpc.ConnectParams{
@@ -196,8 +214,9 @@ func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *in
 		}
 		setUserAgent(conn, userAgent)
 		conn.Connect()
+		pool.clients[dest] = conn
 	}
-	globalDialerMap[dialerConf{dest, streamSettings}] = conn
+
 	return conn, err
 }
 
