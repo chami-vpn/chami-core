@@ -63,6 +63,9 @@ func dialgRPC(ctx context.Context, dest net.Destination, streamSettings *interne
 	if err != nil {
 		return nil, errors.New("Cannot dial gRPC").Base(err)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	client := encoding.NewGRPCServiceClient(conn)
 	// Each stream owns its cancellation. Closing a stream must interrupt
 	// a pending Recv without shutting down the shared ClientConn.
@@ -88,6 +91,9 @@ func dialgRPC(ctx context.Context, dest net.Destination, streamSettings *interne
 }
 
 func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (*grpc.ClientConn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	state, err := streamSettings.DialerState(newClientPool)
 	if err != nil {
 		return nil, err
@@ -95,6 +101,9 @@ func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *in
 	pool := state.(*clientPool)
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// Close may have retired the pool after DialerState returned.
 	if pool.clients == nil {
 		return nil, io.ErrClosedPipe
@@ -213,7 +222,8 @@ func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *in
 			userAgent = ""
 		}
 		setUserAgent(conn, userAgent)
-		conn.Connect()
+		// Let the first RPC start the connection. An eager Connect would
+		// outlive a canceled caller even if no stream was opened.
 		pool.clients[dest] = conn
 	}
 
