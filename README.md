@@ -7,6 +7,7 @@
 **Кроссплатформенное сетевое ядро на Go**
 
 [![Версия](https://img.shields.io/badge/ChaMi_Core-1.0.0-176B5B?style=flat-square)](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.0)
+[![Сборка и тесты](https://github.com/chami-vpn/chami-core/actions/workflows/test.yml/badge.svg?branch=main&event=push)](https://github.com/chami-vpn/chami-core/actions/workflows/test.yml?query=branch%3Amain+event%3Apush)
 [![Go](https://img.shields.io/badge/Go-1.27.5-007D9C?style=flat-square)](go.mod)
 [![Лицензия](https://img.shields.io/badge/License-MPL_2.0-45556C?style=flat-square)](LICENSE)
 
