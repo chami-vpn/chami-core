@@ -1,34 +1,36 @@
-# ChaMi Core changelog
+# История версий ChaMi Core
 
-## 1.0.0 (unreleased)
+## [1.0.0](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.0) · 15 декабря 2026
 
-First planned standalone release of the ChaMi VPN core. Changes are relative to [XTLS/Xray-core at ea4ba94d](https://github.com/XTLS/Xray-core/commit/ea4ba94dc7e678920fbd9ead8ce0b0194ff7a4e2). The upstream version reported by Xray and the ChaMi release number are independent.
+Первый самостоятельный выпуск сетевого ядра ChaMi VPN. Базовая ревизия — [Xray-core `ea4ba94d`](https://github.com/XTLS/Xray-core/commit/ea4ba94dc7e678920fbd9ead8ce0b0194ff7a4e2).
 
-### Routing and connections
+### Маршрутизация и соединения
 
-- Route traffic from a shared TUN UDP socket by destination. Keep compatible direct mappings without reusing a direct path for a proxied destination.
-- Close failed TCP/TLS and REALITY connections and limit the lifetime of REALITY follow-up requests.
-- Prevent an old activity timer from canceling a connection after its timeout changes.
+- Для трафика TUN выбор маршрута UDP учитывает адрес назначения. Совместимые прямые маршруты могут повторно использовать сопоставление адресов.
+- При ошибках TLS и REALITY освобождаются незавершённые соединения. Ограничено время дополнительных запросов REALITY после несовпадения сертификата.
+- Устаревшее событие таймера больше не отменяет соединение после изменения тайм-аута и не сбрасывает отметку новой активности.
 
 ### XHTTP
 
-- Check HTTP/1.1 packet upload responses, bound concurrent uploads and cancel pending requests and delays when a connection closes.
-- Release the outbound's own connection pools during shutdown, including HTTP/2 sockets with unfinished responses.
-- Keep regression tests for packet upload size ranges and QUIC congestion checks from [upstream #7564](https://github.com/XTLS/Xray-core/pull/7564).
+- При пакетной отправке по HTTP/1.1 проверяется ответ сервера. Ошибка HTTP 503 передаётся вызывающему коду.
+- Ограничено число одновременных отправок. При закрытии соединения отменяются ожидающие запросы и задержки между отправками.
+- При остановке исходящего подключения закрываются принадлежащие ему пулы и сокеты HTTP/2, включая соединения с незавершёнными ответами.
+- Добавлены тесты допустимых размеров POST и настроек управления перегрузкой QUIC для [проверок Xray](https://github.com/XTLS/Xray-core/pull/7564).
 
 ### Hysteria2
 
-- Reject missing and blank server addresses before dialing to prevent a crash on the first connection ([upstream #7557](https://github.com/XTLS/Xray-core/issues/7557)).
-- Recover from stalled QUIC sessions, detach stalled UDP flows and preserve working streams when selecting a replacement session.
-- Allow room for the Hysteria header on full-size UDP payloads. Use the upstream fragment count limit from [upstream #7591](https://github.com/XTLS/Xray-core/pull/7591).
+- Пустой или отсутствующий адрес сервера отклоняется до попытки подключения.
+- При длительном отсутствии ответа от QUIC-сессии новые соединения могут перейти на заменяющую сессию. Сохраняются работающие потоки, зависшие UDP-потоки освобождаются.
+- При формировании UDP-пакета учитывается размер заголовка Hysteria2. Максимальное количество фрагментов проверяет [код Xray](https://github.com/XTLS/Xray-core/pull/7591).
 
-### Server TLS
+### Совместимость и сопровождение
 
-- Publish certificate and OCSP updates atomically so concurrent handshakes can finish with their original certificate. Keep the last working certificate when the new key does not match.
+- Сохранены регистрация обработчика журналов для Android и поддержка вложенных настроек одного сервера в `vnext` и `servers`.
+- При подстановке адреса в XDrive копируются только параметры соединения. Блокировка и пул соединений остаются у владельца.
+- На сервере сертификат TLS и данные OCSP обновляются атомарно. Если новый ключ не подходит, остаётся действующая пара.
+- Взяты исправления Xray для кеша тегов, [неполного TLS ClientHello](https://github.com/XTLS/Xray-core/pull/7544), [сброса активности таймера](https://github.com/XTLS/Xray-core/pull/7519) и [остановки тестового UDP-сервера](https://github.com/XTLS/Xray-core/pull/7594).
+- Для сборки используется Go 1.27.5. Обновлены `golang.org/x/net` до v0.64.0, `golang.org/x/crypto` до v0.60.0 и транзитивная зависимость Pion DTLS до v3.1.14.
 
-### Compatibility and maintenance
+### Известные ограничения
 
-- Convert single-server `settings.vnext` and `settings.servers` from ChaMi to the current outbound format before validation. Keep the Android log registration API.
-- Use upstream tag cache synchronization and upstream changes for [incomplete TLS ClientHello records](https://github.com/XTLS/Xray-core/pull/7544), [timer activity reset](https://github.com/XTLS/Xray-core/pull/7519), [XDNS upload length checks](https://github.com/XTLS/Xray-core/pull/7507) and [BLAKE3](https://github.com/XTLS/Xray-core/pull/7498).
-- Require Go 1.27.5 and update `golang.org/x/net` to v0.64.0, `golang.org/x/crypto` to v0.60.0 and indirect Pion DTLS to v3.1.14.
-- Synchronize the periodic task test counter and adopt the UDP test server shutdown change from [upstream #7594](https://github.com/XTLS/Xray-core/pull/7594).
+При смене сервера одиночный запрос может прерваться. Это поведение воспроизвелось и с библиотекой из ChaMi VPN 0.8.2. На Android TV до подтверждения подключения наблюдались прямые DNS-запросы к доменам Google. Подробности проверок приведены в [описании выпуска](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.0).

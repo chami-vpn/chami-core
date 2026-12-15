@@ -1,59 +1,91 @@
+<div align="center">
+
 # ChaMi Core
 
-ChaMi Core is the [Xray-core](https://github.com/XTLS/Xray-core) fork maintained for [ChaMi VPN](https://chama.cc). The main use case is an embedded VPN client that switches servers, stops and reconnects without restarting the application.
+**Сетевое ядро [ChaMi VPN](https://chama.cc) для Android и Android TV**
 
-[Changelog](CHANGELOG.md) · [Project X documentation](https://xtls.github.io/) · [Upstream releases](https://github.com/XTLS/Xray-core/releases)
+[![Версия](https://img.shields.io/badge/ChaMi_Core-1.0.0-176B5B?style=flat-square)](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.0)
+[![Go](https://img.shields.io/badge/Go-1.27.5-007D9C?style=flat-square)](go.mod)
+[![Лицензия](https://img.shields.io/badge/License-MPL_2.0-45556C?style=flat-square)](LICENSE)
 
-## Differences from upstream
+[Что изменилось](CHANGELOG.md) · [Исходный код 1.0.0](https://github.com/chami-vpn/chami-core/tree/v1.0.0) · [Приложение для Android](https://github.com/chami-vpn/chami-android/releases)
 
-The comparison starts at [Xray-core ea4ba94d](https://github.com/XTLS/Xray-core/commit/ea4ba94dc7e678920fbd9ead8ce0b0194ff7a4e2). See the [changelog](CHANGELOG.md) for their origin.
+</div>
 
-| Area | Client behaviour |
+ChaMi Core — форк [Xray-core](https://github.com/XTLS/Xray-core), который команда ChaMi VPN развивает для мобильного клиента. Основные сценарии — подключение через VLESS с REALITY, передача данных через XHTTP и Hysteria2, смена сервера и восстановление после потери сети.
+
+Версия **1.0.0** основана на [Xray-core `ea4ba94d`](https://github.com/XTLS/Xray-core/commit/ea4ba94dc7e678920fbd9ead8ce0b0194ff7a4e2). Ядро и приложения ChaMi выходят независимо. Релиз ядра содержит исходный код для разработчиков. Готовое приложение распространяется отдельно.
+
+## Что меняет ChaMi Core
+
+| Сценарий | Как работает ядро |
 | --- | --- |
-| [TUN UDP](proxy/tun/udp_fullcone.go) | Evaluate routing per destination when one socket sends to multiple destinations. Reuse direct mappings only for compatible routes. |
-| [TCP](transport/internet/tcp/dialer.go) and [REALITY](transport/internet/reality/reality.go) | Release connections after failed handshakes and bound follow-up requests after a certificate mismatch. |
-| [XHTTP](transport/internet/splithttp) | Cancel pending uploads and streams when the caller stops. Closing an outbound releases its HTTP/2 sockets even when responses are still pending. |
-| [Hysteria2](transport/internet/hysteria) | Replace unresponsive QUIC sessions while preserving live streams. Reserve header space for full-size [UDP payloads](proxy/hysteria). |
-| [Timeouts](common/signal/timer.go) | Ignore stale timer callbacks after a timeout change. |
+| [Раздельная маршрутизация UDP](proxy/tun/udp_fullcone.go) | Когда приложение отправляет пакеты разным получателям через один сокет, ядро выбирает маршрут для каждого назначения. Пакет, которому нужен прокси, не наследует прямой маршрут предыдущего получателя. |
+| [VLESS через TCP](transport/internet/tcp/dialer.go) и [REALITY](transport/internet/reality/reality.go) | При ошибке установки защищённого соединения ядро освобождает сокет. Дополнительные запросы REALITY ограничены по времени. |
+| [XHTTP](transport/internet/splithttp) | Ядро проверяет HTTP-ответы в режиме пакетной отправки, ограничивает число одновременных отправок и при остановке отменяет ожидающие запросы. |
+| [Hysteria2](transport/internet/hysteria) | Если QUIC-сессия перестала отвечать, ядро может открыть новую для следующих соединений и дать действующим потокам завершиться. |
+| [Тайм-ауты](common/signal/timer.go) | После изменения тайм-аута проверка старого таймера больше не прерывает действующее соединение. |
 
-The Android integration accepts a single nested endpoint for VLESS, VMess, Trojan, Shadowsocks, SOCKS and HTTP. Profiles with multiple servers or multiple users per outbound require separate outbounds.
+Подробности об изменениях серверного TLS, совместимости конфигураций и версиях зависимостей — в [истории версий](CHANGELOG.md).
 
-The Android client supplies the routing rules and controls the VPN interface. A direct route intentionally uses the underlying network. The core alone cannot enforce routing before the operating system has established the VPN.
+### Где проходит граница между приложением и ядром
 
-## Build and test
+Приложение получает подписку, выбирает сервер, задаёт правила маршрутизации и создаёт VPN-интерфейс Android. Ядро применяет эти правила и управляет соединениями. Назначения с правилом `direct` используют обычную сеть устройства.
 
-Use Go 1.27.5 to reproduce the reference CLI build. From a clean checkout, run the commands below with a POSIX shell. The first build needs access to the modules in [go.mod](go.mod).
+До установки VPN-интерфейса ядро не контролирует весь трафик Android. При смене сервера приложение может сохранить интерфейс и заменить экземпляр ядра. Запросы, начатые в этот момент, иногда приходится повторить.
+
+## Подключение к проекту на Go
+
+Путь импорта остаётся `github.com/xtls/xray-core`. Чтобы использовать ChaMi Core в существующем проекте с Xray, выполните в каталоге модуля приложения следующие команды.
 
 ```sh
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.0.0
+go mod tidy
+go list -m github.com/xtls/xray-core
+```
+
+В выводе последней команды должна появиться замена на `github.com/chami-vpn/chami-core v1.0.0`. Для локальной разработки с соседним каталогом ядра можно указать `go mod edit -replace=github.com/xtls/xray-core=../chami-core`.
+
+### Совместимость профилей
+
+Поддерживаются плоские настройки Xray и вложенные `settings.vnext` и `settings.servers`, которые использует ChaMi. Для VLESS и VMess вложенная запись должна содержать один сервер и одного пользователя. Для Trojan, Shadowsocks, SOCKS и HTTP поддерживается один сервер. Если задан массив пользователей, в нём должна быть одна запись. Для нескольких серверов создайте отдельные исходящие подключения.
+
+Преобразование происходит до штатной проверки конфигурации и требований к защите соединения.
+
+## Сборка из исходников
+
+Для воспроизведения сборки 1.0.0 используйте Go 1.27.5 и оболочку POSIX.
+
+```sh
+git clone --branch v1.0.0 --depth 1 https://github.com/chami-vpn/chami-core.git
+cd chami-core
 go mod download
 go mod verify
 CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -ldflags='-buildid=' -o ./chami-core ./main
 ./chami-core version
+git describe --tags --exact-match
 ```
 
-For a byte comparison, use the same source revision, Go toolchain, operating system, architecture and build flags. The CLI retains the upstream Xray version string. Record the ChaMi commit separately with `git rev-parse HEAD`.
+Команда `version` показывает версию базового Xray. Версию ChaMi Core определяйте по тегу Git или по записи о замене модуля в сборке приложения.
 
-Run focused regression tests on a platform with Go race detector support, a C compiler and local socket access.
+<details>
+<summary><strong>Проверка с детектором гонок Go</strong></summary>
+
+Для тестов нужны поддерживаемая Go платформа, компилятор C и доступ к локальным сокетам.
 
 ```sh
-go test -race -count=1 ./common/signal ./app/proxyman/outbound ./proxy/tun ./proxy/hysteria ./transport/internet/reality ./transport/internet/tcp ./transport/internet/splithttp ./transport/internet/hysteria
+go test -race -count=1 ./common/signal ./app/proxyman/outbound \
+  ./proxy/tun ./proxy/hysteria ./transport/internet/hysteria \
+  ./transport/internet/reality ./transport/internet/tcp \
+  ./transport/internet/splithttp ./transport/internet/tls
 ```
 
-## Embed in a Go project
+При подготовке 1.0.0 дополнительно проверили работу на эмуляторах Android и Android TV и на физическом телефоне. Условия и ограничения описаны в [релизе](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.0).
 
-The module path remains `github.com/xtls/xray-core`. Keep the upstream import paths and use a replacement in the consuming module. For a local checkout next to that module, run the following from the consuming project.
+</details>
 
-```sh
-go mod edit -replace=github.com/xtls/xray-core=../chami-core
-go mod tidy
-```
+## Авторы и лицензия
 
-For a distributed build, pin the replacement to a reviewed revision of `github.com/chami-vpn/chami-core`. The client and core have independent release cycles.
+ChaMi Core поддерживает [ChaMi VPN](https://github.com/chami-vpn). В основе проекта — работа команды [Project X](https://github.com/XTLS) и участников [Xray-core](https://github.com/XTLS/Xray-core), который ведёт историю от [V2Ray](https://github.com/v2fly/v2ray-core).
 
-## Attribution and license
-
-Xray-core is developed by [Project X](https://github.com/XTLS) and its contributors. [Xray-core v1.0.0](https://github.com/XTLS/Xray-core/releases/tag/v1.0.0) was forked from [v2ray-core](https://github.com/v2fly/v2ray-core/commit/9a03cc5c98d04cc28320fcee26dbc236b3291256).
-
-ChaMi Core retains the [Mozilla Public License 2.0](LICENSE). The [Connect-IP license](transport/internet/masque/connectip/LICENSE) and the licenses of third-party dependencies also apply to their respective components.
-
-The upstream Xray-core ZIP packages for Windows include the optional runtime-loaded [Wintun](https://www.wintun.net/) driver for TUN inbound. The official prebuilt, signed `wintun.dll` is distributed unmodified under the Wintun Prebuilt Binaries License (PBL). Copyright (C) 2018–2021 WireGuard LLC. All Rights Reserved. See the [upstream redistribution notice](https://github.com/XTLS/Xray-core#bundled-third-party-components-redistribution) for details.
+Исходный код распространяется по [Mozilla Public License 2.0](LICENSE). Для [Connect-IP](transport/internet/masque/connectip/LICENSE) и других сторонних компонентов действуют их собственные лицензии.
