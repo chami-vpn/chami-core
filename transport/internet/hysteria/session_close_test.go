@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"time"
 )
 
 func TestSessionWriteAndClose(t *testing.T) {
@@ -29,5 +30,20 @@ func TestSessionWriteAndClose(t *testing.T) {
 	}
 	if _, err := c.Write(make([]byte, 8)); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatal("write after close:", err)
+	}
+}
+
+func TestUDPCleanupStopsOnShutdown(t *testing.T) {
+	m := &udpSessionManager{}
+	done := make(chan struct{})
+	go func() { m.clean(); close(done) }()
+	// Match the shutdown path in run after ReceiveDatagram returns.
+	m.Lock()
+	m.closed = true
+	m.Unlock()
+	select {
+	case <-done:
+	case <-time.After(5 * idleCleanupInterval):
+		t.Fatal("UDP cleanup did not stop after shutdown")
 	}
 }
