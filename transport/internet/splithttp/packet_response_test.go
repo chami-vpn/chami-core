@@ -18,7 +18,7 @@ import (
 func packetClient(t *testing.T, server *httptest.Server) *DefaultDialerClient {
 	t.Helper()
 	addr := server.Listener.Addr().(*net.TCPAddr)
-	c := createHTTPClient(net.TCPDestination(net.IPAddress(addr.IP), net.Port(addr.Port)), &internet.MemoryStreamConfig{ProtocolSettings: &Config{}}).(*DefaultDialerClient)
+	c := (&dialerCache{}).createHTTPClient(net.TCPDestination(net.IPAddress(addr.IP), net.Port(addr.Port)), &internet.MemoryStreamConfig{ProtocolSettings: &Config{}}).(*DefaultDialerClient)
 	t.Cleanup(func() { c.Close() })
 	return c
 }

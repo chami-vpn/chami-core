@@ -42,6 +42,7 @@ type dialerConf struct {
 type dialerCache struct {
 	mu       sync.Mutex
 	managers map[dialerConf]*XmuxManager
+	h2       h2Connections
 }
 
 func newDialerCache() io.Closer {
@@ -53,6 +54,7 @@ func (c *dialerCache) Close() error {
 	managers := c.managers
 	c.managers = nil
 	c.mu.Unlock()
+	c.h2.closeAll()
 	for _, m := range managers {
 		for _, client := range m.xmuxClients {
 			common.Close(client.XmuxConn)
@@ -83,7 +85,7 @@ func (c *dialerCache) getHTTPClient(ctx context.Context, dest net.Destination, s
 		}
 
 		xmuxManager = NewXmuxManager(xmuxConfig, func() XmuxConn {
-			return createHTTPClient(dest, streamSettings)
+			return c.createHTTPClient(dest, streamSettings)
 		})
 		c.managers[key] = xmuxManager
 	}
@@ -111,7 +113,7 @@ func decideHTTPVersion(tlsConfig *tls.Config, realityConfig *reality.Config) str
 	return "2"
 }
 
-func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStreamConfig) DialerClient {
+func (c *dialerCache) createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStreamConfig) DialerClient {
 	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 
@@ -270,7 +272,11 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
 		}
 		transport = &http2.Transport{
 			DialTLSContext: func(ctxInner context.Context, network string, addr string, cfg *gotls.Config) (net.Conn, error) {
-				return dialContext(ctxInner)
+				conn, err := dialContext(ctxInner)
+				if err != nil {
+					return nil, err
+				}
+				return c.h2.track(conn)
 			},
 			IdleConnTimeout: net.ConnIdleTimeout,
 			ReadIdleTimeout: keepAlivePeriod,
