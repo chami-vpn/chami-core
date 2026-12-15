@@ -22,6 +22,10 @@ First planned standalone release of the ChaMi VPN core. Changes are relative to 
 - Recover from stalled QUIC sessions, detach stalled UDP flows and preserve working streams when selecting a replacement session.
 - Allow room for the Hysteria header on full-size UDP payloads. Reject fragment counts above the wire limit of 255 before conversion. This includes the condition addressed by [upstream #7591](https://github.com/XTLS/Xray-core/pull/7591).
 
+### Server TLS
+
+- Publish certificate and OCSP updates atomically so concurrent handshakes can finish with their original certificate. Keep the last working certificate when the new key does not match.
+
 ### Compatibility and maintenance
 
 - Keep support for nested VLESS outbound settings used by ChaMi, including `settings.vnext`.
