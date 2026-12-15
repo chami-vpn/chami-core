@@ -194,16 +194,24 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 					for ctx.Err() == nil {
 						conn, err := dialer.Dial(ctx, rec.Destination)
 						if err != nil {
+							if ctx.Err() != nil {
+								return
+							}
 							errors.LogWarningInner(ctx, err, "pre-connect failed")
-							continue
+						} else {
+							select {
+							case <-ctx.Done():
+								conn.Close()
+								return
+							case h.preConns <- &ConnExpire{Conn: conn, Expire: time.Now().Add(time.Minute * 2)}:
+							}
 						}
+						// Pace failed attempts too, even when Dial fails immediately.
 						select {
 						case <-ctx.Done():
-							conn.Close()
 							return
-						case h.preConns <- &ConnExpire{Conn: conn, Expire: time.Now().Add(time.Minute * 2)}:
+						case <-time.After(200 * time.Millisecond):
 						}
-						time.Sleep(time.Millisecond * 200) // TODO: customize & randomize
 					}
 				}()
 			}
