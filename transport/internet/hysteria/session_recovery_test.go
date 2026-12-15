@@ -15,6 +15,7 @@ import (
 	"github.com/xtls/xray-core/common"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol/tls/cert"
+	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 // Use real authenticated QUIC sessions but inject the stall signal so this
@@ -158,5 +159,40 @@ func TestSessionRecoveryMixedFlows(t *testing.T) {
 	c.clean(true)
 	if original.status() != StatusInactive || replacement.status() != StatusInactive {
 		t.Fatal("shutdown left sessions open")
+	}
+}
+
+func TestCanceledDialOnActiveSession(t *testing.T) {
+	c, ctx, _ := newRecoveryClient(t)
+	first := common.Must2(c.tcp(ctx))
+	defer first.Close()
+	active := c.current
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	for _, tc := range []struct {
+		name string
+		dial func(context.Context) (stat.Connection, error)
+	}{{"TCP", c.tcp}, {"UDP", c.udp}} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Both select cases are ready when the client lock is free.
+			for range 40 {
+				conn, err := tc.dial(canceled)
+				if conn != nil {
+					conn.Close()
+					t.Fatal("opened a connection after cancellation")
+				}
+				if err != context.Canceled {
+					t.Fatalf("expected cancellation, got %v", err)
+				}
+			}
+			conn, err := tc.dial(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if c.current != active {
+				t.Fatal("cancellation displaced the active session")
+			}
+		})
 	}
 }

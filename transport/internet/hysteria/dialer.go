@@ -79,6 +79,11 @@ func (c *clientSession) idle() bool {
 }
 
 func (c *client) dial(ctx context.Context) error {
+	// The lock and ctx.Done can both be ready. Check again under the
+	// lock before reusing or replacing a session.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if c.forced {
 		return errors.New("client is closed")
 	}
@@ -261,7 +266,9 @@ func (c *client) dial(ctx context.Context) error {
 	go c.current.udpSM.run()
 	go c.current.watchConnectionProgress()
 
-	return nil
+	// Keep the authenticated session, but don't open a stream for a
+	// caller canceled during the handshake.
+	return ctx.Err()
 }
 
 func (c *client) unlock() {
