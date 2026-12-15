@@ -33,13 +33,29 @@ jobs:
       - name: Connections and routing
         run: |
           go test -mod=readonly -race -count=1 ./common/signal ./app/proxyman/outbound \
-            ./app/dispatcher ./app/log ./proxy/freedom ./proxy/tun ./proxy/hysteria \
+            ./app/dispatcher ./app/log ./proxy ./proxy/shadowsocks ./proxy/freedom ./proxy/tun ./proxy/hysteria \
             ./transport/internet/hysteria ./transport/internet/reality ./transport/internet/tcp \
             ./transport/internet/splithttp ./transport/internet/tls
       - name: Configuration compatibility
         run: |
           go test -mod=readonly -race -count=1 \
             -run '^Test(ChaMiOutboundCompatibility|ChaMiInvalidNestedOutbound|HysteriaClientAddress|XHTTPPostSizeAndCongestion)$' ./infra/conf
+      - name: Vision and Shadowsocks UDP race checks
+        shell: bash
+        run: |
+          # The scenario harness builds separate client and server binaries.
+          export GOFLAGS="-race -mod=readonly"
+          logs=$(mktemp -d)
+          export GORACE="log_path=$logs/race halt_on_error=1"
+          result=0
+          go test -count=2 -timeout=3m \
+            -run '^Test(VlessXtlsVision(Reality)?|ShadowsocksAES128GCMUDP)$' ./testing/scenarios || result=$?
+          # The harness can succeed even when a child reported a race.
+          if compgen -G "$logs/race.*" > /dev/null; then
+            cat "$logs"/race.*
+            exit 1
+          fi
+          exit "$result"
 
   build:
     name: Build / ${{ matrix.os }} / ${{ matrix.arch }}
