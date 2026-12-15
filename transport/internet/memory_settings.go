@@ -2,7 +2,9 @@ package internet
 
 import (
 	"context"
+	"io"
 	"reflect"
+	"sync"
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
@@ -21,6 +23,36 @@ type MemoryStreamConfig struct {
 	QuicParams       *QuicParams
 	SocketSettings   *SocketConfig
 	DownloadSettings *MemoryStreamConfig
+
+	dialerMu     sync.Mutex
+	dialerState  io.Closer
+	dialerClosed bool
+}
+
+// DialerState returns the transport resources owned by this outbound's settings.
+// Once the outbound has closed, pending dials cannot create a new pool.
+func (s *MemoryStreamConfig) DialerState(create func() io.Closer) (io.Closer, error) {
+	s.dialerMu.Lock()
+	defer s.dialerMu.Unlock()
+	if s.dialerClosed {
+		return nil, io.ErrClosedPipe
+	}
+	if s.dialerState == nil {
+		s.dialerState = create()
+	}
+	return s.dialerState, nil
+}
+
+func (s *MemoryStreamConfig) Close() error {
+	s.dialerMu.Lock()
+	s.dialerClosed = true
+	state := s.dialerState
+	s.dialerState = nil
+	s.dialerMu.Unlock()
+	if state != nil {
+		return state.Close()
+	}
+	return nil
 }
 
 // ToMemoryStreamConfig converts a StreamConfig to MemoryStreamConfig. It returns a default non-nil MemoryStreamConfig for nil input.

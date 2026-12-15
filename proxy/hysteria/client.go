@@ -28,15 +28,15 @@ type Client struct {
 }
 
 func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
+	if err := config.ValidateServerAddress(); err != nil {
+		return nil, err
+	}
 	deps := proxy.DependenciesFromContext(ctx)
 	p := deps.Policy
 
 	streamSettings := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
 	if _, ok := streamSettings.ProtocolSettings.(*hysteria.Config); !ok {
 		return nil, errors.New("not hysteria transport")
-	}
-	if config.Server == nil {
-		return nil, errors.New(`no target server found`)
 	}
 	server, err := protocol.NewServerSpecFromPB(config.Server)
 	if err != nil {
@@ -179,11 +179,14 @@ type UDPWriter struct {
 }
 
 func (w *UDPWriter) SendMessage(msg *UDPMessage) error {
-	msgN := msg.Serialize(w.buf[:])
-	if msgN < 0 {
-		return nil
+	packet := w.buf[:]
+	if size := msg.Size(); size > len(packet) {
+		// The buffer also needs room for the Hysteria header on a full Xray
+		// payload. Let QUIC report the actual path limit for fragmentation.
+		packet = make([]byte, size)
 	}
-	_, err := w.writer.Write(w.buf[:msgN])
+	n := msg.Serialize(packet)
+	_, err := w.writer.Write(packet[:n])
 	return err
 }
 
@@ -208,6 +211,10 @@ func (w *UDPWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		if errTooLarge, ok := go_errors.AsType[*quic.DatagramTooLargeError](err); ok {
 			msg.PacketID = uint16(rand.Intn(0xFFFF)) + 1
 			fMsgs := FragUDPMessage(msg, int(errTooLarge.MaxDatagramPayloadSize))
+			if len(fMsgs) == 0 {
+				buf.ReleaseMulti(mb[i:])
+				return err
+			}
 			for _, fMsg := range fMsgs {
 				err := w.SendMessage(&fMsg)
 				if err != nil {

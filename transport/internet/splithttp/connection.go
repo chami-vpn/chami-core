@@ -28,16 +28,15 @@ func (c *splitConn) Close() error {
 	}
 
 	err := c.writer.Close()
-	err2 := c.reader.Close()
+	var err2 error
+	if c.reader != nil {
+		err2 = c.reader.Close()
+	}
 	if err != nil {
 		return err
 	}
 
-	if err2 != nil {
-		return err
-	}
-
-	return nil
+	return err2
 }
 
 func (c *splitConn) LocalAddr() net.Addr {

@@ -3,6 +3,7 @@ package log
 import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
+	"sync"
 )
 
 type HandlerCreatorOptions struct {
@@ -28,8 +29,22 @@ var HandlerCreators = map[LogType]HandlerCreator{
 	},
 }
 
+var creatorMu sync.RWMutex
+
+// RegisterHandlerCreator preserves the embedding API for Android clients.
+func RegisterHandlerCreator(kind LogType, creator HandlerCreator) error {
+	if creator == nil {
+		return errors.New("nil HandlerCreator")
+	}
+	creatorMu.Lock()
+	defer creatorMu.Unlock()
+	HandlerCreators[kind] = creator
+	return nil
+}
 func createHandler(logType LogType, options HandlerCreatorOptions) (log.Handler, error) {
+	creatorMu.RLock()
 	creator, found := HandlerCreators[logType]
+	creatorMu.RUnlock()
 	if !found {
 		return nil, errors.New("unable to create log handler for ", logType)
 	}

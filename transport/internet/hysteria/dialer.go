@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apernet/quic-go"
@@ -36,14 +37,22 @@ type client struct {
 	finalMask    *finalmask.FinalMask
 	quicParams   *internet.QuicParams
 
+	current, draining *clientSession
+}
+
+// A session owns all resources for one authenticated QUIC connection.
+// Only the current session accepts new streams.
+type clientSession struct {
+	stalled atomic.Bool
+	streams atomic.Int64
 	conn    *quic.Conn
 	tr      *quic.Transport
 	pktConn net.PacketConn
 	udpSM   *udpSessionManager
 }
 
-func (c *client) status() status {
-	if c.conn == nil {
+func (c *clientSession) status() status {
+	if c == nil {
 		return StatusNull
 	}
 	select {
@@ -54,14 +63,19 @@ func (c *client) status() status {
 	}
 }
 
-func (c *client) close() {
+func (c *clientSession) close() {
 	c.conn.CloseWithError(closeErrCodeOK, "")
-	c.tr.Close()
 	c.pktConn.Close()
-	c.conn = nil
-	c.tr = nil
-	c.pktConn = nil
-	c.udpSM = nil
+	c.tr.Close()
+}
+
+func (c *clientSession) idle() bool {
+	if c.streams.Load() != 0 {
+		return false
+	}
+	c.udpSM.RLock()
+	defer c.udpSM.RUnlock()
+	return len(c.udpSM.m) == 0
 }
 
 func (c *client) dial(ctx context.Context) error {
@@ -69,11 +83,27 @@ func (c *client) dial(ctx context.Context) error {
 		return errors.New("client is closed")
 	}
 
-	switch c.status() {
+	switch c.current.status() {
 	case StatusActive:
-		return nil
+		if !c.current.stalled.Load() {
+			return nil
+		}
 	case StatusInactive:
-		c.close()
+		c.current.close()
+		c.current = nil
+	}
+
+	// A draining connection has already authenticated with this same
+	// server. If it started receiving packets again, reuse it instead
+	// of killing its live streams to make room for a third connection.
+	if c.draining.status() == StatusActive && !c.draining.stalled.Load() {
+		c.current, c.draining = c.draining, c.current
+		return nil
+	}
+	// Evict only when both slots are occupied and neither can serve.
+	if c.current != nil && c.draining != nil {
+		c.draining.close()
+		c.draining = nil
 	}
 
 	quicParams := c.quicParams
@@ -219,15 +249,17 @@ func (c *client) dial(ctx context.Context) error {
 		panic(quicParams.Congestion)
 	}
 
-	c.pktConn = pktConn
-	c.tr = tr
-	c.conn = conn
-	c.udpSM = &udpSessionManager{
+	if c.current != nil {
+		c.draining = c.current
+	}
+	c.current = &clientSession{pktConn: pktConn, tr: tr, conn: conn}
+	c.current.udpSM = &udpSessionManager{
 		conn: conn,
 		m:    make(map[uint32]*InterConn),
 		next: 1,
 	}
-	go c.udpSM.run()
+	go c.current.udpSM.run()
+	go c.current.watchConnectionProgress()
 
 	return nil
 }
@@ -249,15 +281,18 @@ func (c *client) tcp(ctx context.Context) (stat.Connection, error) {
 		return nil, err
 	}
 
-	stream, err := c.conn.OpenStream()
+	session := c.current
+	stream, err := session.conn.OpenStream()
 	if err != nil {
 		return nil, err
 	}
 
+	session.streams.Add(1)
 	return &interConn{
-		stream: stream,
-		local:  c.conn.LocalAddr(),
-		remote: c.conn.RemoteAddr(),
+		session: session,
+		stream:  stream,
+		local:   session.conn.LocalAddr(),
+		remote:  session.conn.RemoteAddr(),
 
 		client: true,
 		lock:   make(chan struct{}, 1),
@@ -277,7 +312,7 @@ func (c *client) udp(ctx context.Context) (stat.Connection, error) {
 		return nil, err
 	}
 
-	return c.udpSM.udp()
+	return c.current.udp()
 }
 
 func (c *client) clean(force bool) {
@@ -285,8 +320,15 @@ func (c *client) clean(force bool) {
 	if force {
 		c.forced = true
 	}
-	if status := c.status(); force && status != StatusNull || status == StatusInactive {
-		c.close()
+	// Keep the fast reset for UDP-only sessions, where an existing
+	// datagram flow may never issue another dial.
+	if s := c.current; s != nil && (force || s.status() == StatusInactive || (s.stalled.Load() && s.streams.Load() == 0)) {
+		s.close()
+		c.current = nil
+	}
+	if s := c.draining; s != nil && (force || s.status() == StatusInactive || s.idle()) {
+		s.close()
+		c.draining = nil
 	}
 	c.unlock()
 }

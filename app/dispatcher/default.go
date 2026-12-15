@@ -11,6 +11,7 @@ import (
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/router"
 	routing_session "github.com/xtls/xray-core/app/router/session"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -96,8 +97,11 @@ func (r *cachedReader) Interrupt() {
 
 // DefaultDispatcher is a default implementation of Dispatcher.
 type DefaultDispatcher struct {
-	ohm    outbound.Manager
-	router *router.Router
+	defaultRouteID byte
+	ohm            outbound.Manager
+	router         interface {
+		PickRoute(routing.Context) (routing.Route, error)
+	}
 	policy *policy.Instance
 	stats  *stats.Instance
 	fdns   dns.FakeDNSEngine
@@ -106,7 +110,10 @@ type DefaultDispatcher struct {
 // Init initializes DefaultDispatcher.
 func (d *DefaultDispatcher) Init(om outbound.Manager, router *router.Router, pm *policy.Instance, sm *stats.Instance, fakeDNS dns.FakeDNSEngine) {
 	d.ohm = om
-	d.router = router
+	d.router = nil
+	if router != nil {
+		d.router = router
+	}
 	d.policy = pm
 	d.stats = sm
 	d.fdns = fakeDNS
@@ -422,6 +429,12 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, 
 	ob := outbounds[len(outbounds)-1]
 
 	var handler outbound.Handler
+	in := session.InboundFromContext(ctx)
+	tunUDP := in != nil && in.TUNScope != nil && in.Name == "tun" && destination.Network == net.Network_UDP
+	// A loopback can re-enter with the same outbound metadata. Its final
+	// rule alone does not describe the entire route.
+	shareMapping := tunUDP && len(outbounds) == 1 && ob.Tag == "" && ob.Name == ""
+	ob.FixedUDPRoute = nil
 
 	routingLink := routing_session.AsRoutingContext(ctx)
 	inTag := routingLink.GetInboundTag()
@@ -443,6 +456,9 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, 
 			outTag := route.GetOutboundTag()
 			if h := d.ohm.GetHandler(outTag); h != nil {
 				isPickRoute = 2
+				if fixed, ok := route.(interface{ FixedUDPRoute() *byte }); shareMapping && ok {
+					ob.FixedUDPRoute = fixed.FixedUDPRoute()
+				}
 				if route.GetRuleTag() == "" {
 					errors.LogInfo(ctx, "taking detour [", outTag, "] for [", destination, "]")
 				} else {
@@ -458,6 +474,11 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, 
 		} else {
 			if err != common.ErrNoClue {
 				errors.LogErrorInner(ctx, err, "failed to pick route for ", destination)
+				if tunUDP {
+					common.Close(link.Writer)
+					common.Interrupt(link.Reader)
+					return
+				}
 			}
 			errors.LogInfo(ctx, "default route for ", destination)
 		}
@@ -465,6 +486,9 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, 
 
 	if handler == nil {
 		handler = d.ohm.GetDefaultHandler()
+		if shareMapping {
+			ob.FixedUDPRoute = &d.defaultRouteID
+		}
 	}
 
 	if handler == nil {

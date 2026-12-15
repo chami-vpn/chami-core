@@ -361,6 +361,10 @@ func (c *OutboundDetourConfig) Build() (*configpb.OutboundHandlerConfig, error) 
 	if c.Settings != nil {
 		settings = ([]byte)(*c.Settings)
 	}
+	settings, err := normalizeOutbound(c.Protocol, settings)
+	if err != nil {
+		return nil, err
+	}
 	rawConfig, err := outboundConfigLoader.LoadWithID(settings, c.Protocol)
 	if err != nil {
 		return nil, errors.New("failed to load outbound detour config for protocol ", c.Protocol).Base(err)

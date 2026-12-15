@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apernet/quic-go"
@@ -16,9 +17,10 @@ import (
 )
 
 type interConn struct {
-	stream *quic.Stream
-	local  net.Addr
-	remote net.Addr
+	session *clientSession
+	stream  *quic.Stream
+	local   net.Addr
+	remote  net.Addr
 
 	client bool
 	user   *protocol.MemoryUser
@@ -55,6 +57,10 @@ func (c *interConn) Write(b []byte) (int, error) {
 func (c *interConn) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.session != nil {
+		c.session.streams.Add(-1)
+		c.session = nil
+	}
 	select {
 	case c.lock <- struct{}{}:
 		defer c.unlock()
@@ -95,7 +101,7 @@ type InterConn struct {
 	ch     chan []byte
 	time   time.Time
 	mutex  sync.Mutex
-	closed bool
+	closed atomic.Bool
 
 	write func(p []byte) error
 	close func()
@@ -129,7 +135,7 @@ func (c *InterConn) Read(p []byte) (int, error) {
 }
 
 func (c *InterConn) Write(p []byte) (int, error) {
-	if c.closed {
+	if c.closed.Load() {
 		return 0, io.ErrClosedPipe
 	}
 	binary.BigEndian.PutUint32(p, c.id)
@@ -179,8 +185,7 @@ type udpSessionManager struct {
 }
 
 func (m *udpSessionManager) close(udpConn *InterConn) {
-	if !udpConn.closed {
-		udpConn.closed = true
+	if !udpConn.closed.Swap(true) {
 		close(udpConn.ch)
 		delete(m.m, udpConn.id)
 	}
@@ -238,11 +243,12 @@ func (m *udpSessionManager) run() {
 	}
 }
 
-func (m *udpSessionManager) udp() (*InterConn, error) {
+func (s *clientSession) udp() (*InterConn, error) {
+	m := s.udpSM
 	m.Lock()
 	defer m.Unlock()
 
-	if m.closed {
+	if m.closed || s.stalled.Load() {
 		return nil, errors.New("closed")
 	}
 
