@@ -210,23 +210,25 @@ func (c *client) dial(ctx context.Context) error {
 			CommonHeaderPadding: []string{AuthRequestPadding.String()},
 		},
 	}
-	resp, err := rt.RoundTrip(req.WithContext(ctx))
-	if err != nil {
+	closeFailedDial := func() {
 		_ = rt.Close()
 		if conn != nil {
 			_ = conn.CloseWithError(closeErrCodeProtocolError, "")
 		}
-		_ = tr.Close()
+		// Transport.Close waits for ReadFrom. A dialerProxy pipe ignores
+		// read deadlines, so close the packet connection first.
 		_ = pktConn.Close()
+		_ = tr.Close()
+	}
+	resp, err := rt.RoundTrip(req.WithContext(ctx))
+	if err != nil {
+		closeFailedDial()
 		return err
 	}
 	_ = resp.Body.Close()
 
 	if resp.StatusCode != StatusAuthOK {
-		_ = rt.Close()
-		_ = conn.CloseWithError(closeErrCodeProtocolError, "")
-		_ = tr.Close()
-		_ = pktConn.Close()
+		closeFailedDial()
 		return errors.New("auth failed code ", resp.StatusCode)
 	}
 
