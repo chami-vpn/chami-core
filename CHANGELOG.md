@@ -2,7 +2,7 @@
 
 ## [1.0.0](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.0) · 15 декабря 2026
 
-Первый самостоятельный выпуск сетевого ядра ChaMi VPN. Базовая ревизия — [Xray-core `ea4ba94d`](https://github.com/XTLS/Xray-core/commit/ea4ba94dc7e678920fbd9ead8ce0b0194ff7a4e2).
+Первый самостоятельный выпуск ChaMi Core. Базовая ревизия — [Xray-core `ea4ba94d`](https://github.com/XTLS/Xray-core/commit/ea4ba94dc7e678920fbd9ead8ce0b0194ff7a4e2).
 
 ### Маршрутизация и соединения
 
@@ -33,4 +33,4 @@
 
 ### Известные ограничения
 
-При смене сервера одиночный запрос может прерваться. Это поведение воспроизвелось и с библиотекой из ChaMi VPN 0.8.2. На Android TV до подтверждения подключения наблюдались прямые DNS-запросы к доменам Google. Подробности проверок приведены в [описании выпуска](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.0).
+При смене сервера одиночный запрос может прерваться. На Android TV до подтверждения подключения наблюдались прямые DNS-запросы к доменам Google. Подробности проверок приведены в [описании выпуска](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.0).

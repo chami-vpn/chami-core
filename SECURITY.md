@@ -1,11 +1,11 @@
-# Security Policy
+# Безопасность ChaMi Core
 
-If you found an issue related to security vulnerability or protocol-identification problem, please report it to us via "[Report a vulnerability](https://github.com/XTLS/Xray-core/security/advisories/new)" privately, instead of publish it publicly before we release the fixed version.
+Если вы обнаружили возможный обход маршрутизации, раскрытие данных или другую уязвимость, [отправьте закрытый отчёт через GitHub](https://github.com/chami-vpn/chami-core/security/advisories/new). До согласованного раскрытия не публикуйте детали в Issues, pull request или открытых журналах.
 
-Exceptions:
+Укажите версию или коммит ядра, ОС, архитектуру и условия воспроизведения. Опишите ожидаемое и фактическое поведение, возможные последствия и способ проверки на тестовых данных. Для ошибки маршрутизации укажите, какое правило должно было сработать и как вы установили фактический маршрут.
 
-- ANY crash/panic bugs, memory/goroutine leaks, they should be reported via public [Issues](https://github.com/XTLS/Xray-core/issues) regardless of the cause
-- existing publicly discussed issues (known issues), or upstream problems such as uTLS browser fingerprints
-- undocumented/unexpected configs, low-impact vulnerabilities in the real world, they can be discussed publicly
+Даже в закрытый отчёт не включайте рабочие ключи, токены, ссылки на подписки, реальные адреса серверов, персональные данные или полные дампы трафика.
 
-Thanks for your contribution to the FREE Internet!
+Если проблема воспроизводится и в исходном Xray-core, укажите проверенную ревизию. Для связи с авторами исходного проекта используйте [политику безопасности Xray-core](https://github.com/XTLS/Xray-core/security/policy).
+
+Об обычных сбоях можно сообщить через [Issues](https://github.com/chami-vpn/chami-core/issues/new/choose).

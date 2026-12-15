@@ -1,4 +1,5 @@
+blank_issues_enabled: false
 contact_links:
-  - name: Community Support and Questions
-    url: https://github.com/XTLS/Xray-core/discussions
-    about: Please ask and answer questions there. The issue tracker is for issues with core.
+  - name: Сообщить об уязвимости конфиденциально
+    url: https://github.com/chami-vpn/chami-core/security/advisories/new
+    about: Для возможных утечек данных, обхода маршрутизации и других проблем безопасности.

@@ -1,20 +1,22 @@
 <div align="center">
 
+<img src="docs/assets/chami-core.png" width="104" alt="">
+
 # ChaMi Core
 
-**Сетевое ядро [ChaMi VPN](https://chama.cc) для Android и Android TV**
+**Кроссплатформенное сетевое ядро на Go**
 
 [![Версия](https://img.shields.io/badge/ChaMi_Core-1.0.0-176B5B?style=flat-square)](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.0)
 [![Go](https://img.shields.io/badge/Go-1.27.5-007D9C?style=flat-square)](go.mod)
 [![Лицензия](https://img.shields.io/badge/License-MPL_2.0-45556C?style=flat-square)](LICENSE)
 
-[Что изменилось](CHANGELOG.md) · [Исходный код 1.0.0](https://github.com/chami-vpn/chami-core/tree/v1.0.0) · [Приложение для Android](https://github.com/chami-vpn/chami-android/releases)
+[Релиз 1.0.0](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.0) · [История изменений](CHANGELOG.md) · [Участие в разработке](CONTRIBUTING.md) · [Безопасность](SECURITY.md)
 
 </div>
 
-ChaMi Core — форк [Xray-core](https://github.com/XTLS/Xray-core), который команда ChaMi VPN развивает для мобильного клиента. Основные сценарии — подключение через VLESS с REALITY, передача данных через XHTTP и Hysteria2, смена сервера и восстановление после потери сети.
+ChaMi Core — форк [Xray-core](https://github.com/XTLS/Xray-core). Его можно встроить в Go-проект или собрать как самостоятельную консольную программу. Основные изменения касаются выбора маршрута для UDP, завершения соединений и восстановления связи после потери сети.
 
-Версия **1.0.0** основана на [Xray-core `ea4ba94d`](https://github.com/XTLS/Xray-core/commit/ea4ba94dc7e678920fbd9ead8ce0b0194ff7a4e2). Ядро и приложения ChaMi выходят независимо. Релиз ядра содержит исходный код для разработчиков. Готовое приложение распространяется отдельно.
+Версия **1.0.0** основана на [Xray-core `ea4ba94d`](https://github.com/XTLS/Xray-core/commit/ea4ba94dc7e678920fbd9ead8ce0b0194ff7a4e2). В выпуск входят исходные тексты ядра.
 
 ## Что меняет ChaMi Core
 
@@ -28,15 +30,22 @@ ChaMi Core — форк [Xray-core](https://github.com/XTLS/Xray-core), кото
 
 Подробности об изменениях серверного TLS, совместимости конфигураций и версиях зависимостей — в [истории версий](CHANGELOG.md).
 
-### Где проходит граница между приложением и ядром
+## Платформы
 
-Приложение получает подписку, выбирает сервер, задаёт правила маршрутизации и создаёт VPN-интерфейс Android. Ядро применяет эти правила и управляет соединениями. Назначения с правилом `direct` используют обычную сеть устройства.
+| Система | Что проверено для 1.0.0 |
+| --- | --- |
+| Windows | Кросс-сборка консольной программы для x64 и ARM64 |
+| macOS | Сборка для Intel и Apple Silicon, запуск и тесты с детектором гонок на Apple Silicon |
+| Linux | Кросс-сборка для x86-64 и ARM64 |
+| Android и Android TV | Встраивание ядра, подключение и смена сервера на эмуляторах, проверка на физическом телефоне |
 
-До установки VPN-интерфейса ядро не контролирует весь трафик Android. При смене сервера приложение может сохранить интерфейс и заменить экземпляр ядра. Запросы, начатые в этот момент, иногда приходится повторить.
+Сборка подтверждает совместимость кода с целевой архитектурой. Для проверки TUN, DNS и восстановления сети нужен запуск в конкретной системе с её настройками и разрешениями.
+
+Ядро применяет правила к поступившему в него трафику. Правило `direct` отправляет данные напрямую. При встраивании проверьте, когда система начинает направлять трафик в туннель и что происходит при его замене. Во время смены сервера отдельный запрос может потребовать повтора.
 
 ## Подключение к проекту на Go
 
-Путь импорта остаётся `github.com/xtls/xray-core`. Чтобы использовать ChaMi Core в существующем проекте с Xray, выполните в каталоге модуля приложения следующие команды.
+Путь импорта остаётся `github.com/xtls/xray-core`. Чтобы использовать ChaMi Core в существующем проекте с Xray, выполните в каталоге главного модуля следующие команды.
 
 ```sh
 go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.0.0
@@ -48,13 +57,13 @@ go list -m github.com/xtls/xray-core
 
 ### Совместимость профилей
 
-Поддерживаются плоские настройки Xray и вложенные `settings.vnext` и `settings.servers`, которые использует ChaMi. Для VLESS и VMess вложенная запись должна содержать один сервер и одного пользователя. Для Trojan, Shadowsocks, SOCKS и HTTP поддерживается один сервер. Если задан массив пользователей, в нём должна быть одна запись. Для нескольких серверов создайте отдельные исходящие подключения.
+Поддерживаются плоские настройки Xray и вложенные `settings.vnext` и `settings.servers`. Для VLESS и VMess вложенная запись должна содержать один сервер и одного пользователя. Для Trojan, Shadowsocks, SOCKS и HTTP поддерживается один сервер. Если задан массив пользователей, в нём должна быть одна запись. Для нескольких серверов создайте отдельные исходящие подключения.
 
 Преобразование происходит до штатной проверки конфигурации и требований к защите соединения.
 
 ## Сборка из исходников
 
-Для воспроизведения сборки 1.0.0 используйте Go 1.27.5 и оболочку POSIX.
+Для версии 1.0.0 нужны Git и Go 1.27.5. Пример для macOS и Linux
 
 ```sh
 git clone --branch v1.0.0 --depth 1 https://github.com/chami-vpn/chami-core.git
@@ -64,6 +73,14 @@ go mod verify
 CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -ldflags='-buildid=' -o ./chami-core ./main
 ./chami-core version
 git describe --tags --exact-match
+```
+
+В Windows после загрузки исходников и проверки зависимостей выполните в PowerShell
+
+```powershell
+$env:CGO_ENABLED = "0"
+go build -mod=readonly -trimpath -buildvcs=false -ldflags="-buildid=" -o .\chami-core.exe ./main
+.\chami-core.exe version
 ```
 
 Команда `version` показывает версию базового Xray. Версию ChaMi Core определяйте по тегу Git или по записи о замене модуля в сборке приложения.
@@ -86,6 +103,6 @@ go test -race -count=1 ./common/signal ./app/proxyman/outbound \
 
 ## Авторы и лицензия
 
-ChaMi Core поддерживает [ChaMi VPN](https://github.com/chami-vpn). В основе проекта — работа команды [Project X](https://github.com/XTLS) и участников [Xray-core](https://github.com/XTLS/Xray-core), который ведёт историю от [V2Ray](https://github.com/v2fly/v2ray-core).
+В основе проекта — работа команды [Project X](https://github.com/XTLS) и участников [Xray-core](https://github.com/XTLS/Xray-core), который ведёт историю от [V2Ray](https://github.com/v2fly/v2ray-core).
 
 Исходный код распространяется по [Mozilla Public License 2.0](LICENSE). Для [Connect-IP](transport/internet/masque/connectip/LICENSE) и других сторонних компонентов действуют их собственные лицензии.

@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// normalizeOutbound accepts the single-server forms emitted by ChaMi and
-// subscription panels. Run it before the usual config and transport checks.
+// normalizeOutbound accepts the single-server forms used in subscription profiles.
+// Run it before the usual config and transport checks.
 func normalizeOutbound(protocol string, data []byte) ([]byte, error) {
 	key := "servers"
 	switch strings.ToLower(protocol) {

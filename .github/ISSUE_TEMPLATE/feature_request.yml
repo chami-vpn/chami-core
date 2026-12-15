@@ -1,0 +1,17 @@
+name: Предложение для ChaMi Core
+description: Предложить улучшение ядра или документации
+body:
+  - type: textarea
+    id: usecase
+    attributes:
+      label: Какую задачу нужно решить
+      description: Опишите сценарий без реальных адресов и учётных данных.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Предлагаемое поведение
+      description: Укажите платформы и возможное влияние на существующие конфигурации.
+    validations:
+      required: true
