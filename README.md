@@ -6,18 +6,18 @@
 
 **Кроссплатформенное сетевое ядро на Go**
 
-[![Версия](https://img.shields.io/badge/ChaMi_Core-1.0.0-176B5B?style=flat-square)](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.0)
+[![Версия](https://img.shields.io/badge/ChaMi_Core-1.0.1-176B5B?style=flat-square)](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.1)
 [![Сборка и тесты](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml/badge.svg?branch=main&event=push)](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush)
 [![Go](https://img.shields.io/badge/Go-1.27.5-007D9C?style=flat-square)](go.mod)
 [![Лицензия](https://img.shields.io/badge/License-MPL_2.0-45556C?style=flat-square)](LICENSE)
 
-[Релиз 1.0.0](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.0) · [История изменений](CHANGELOG.md) · [Участие в разработке](CONTRIBUTING.md) · [Безопасность](SECURITY.md)
+[Релиз 1.0.1](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.1) · [История изменений](CHANGELOG.md) · [Участие в разработке](CONTRIBUTING.md) · [Безопасность](SECURITY.md)
 
 </div>
 
-ChaMi Core — форк [Xray-core](https://github.com/XTLS/Xray-core). Его можно встроить в Go-проект или собрать как самостоятельную консольную программу. Основные изменения касаются выбора маршрута для UDP, завершения соединений и восстановления связи после потери сети.
+ChaMi Core — форк [Xray-core](https://github.com/XTLS/Xray-core). Его можно встроить в Go-проект или собрать как самостоятельную консольную программу. Основные изменения касаются выбора маршрута для UDP, кэширования DNS, завершения соединений и восстановления связи после потери сети.
 
-Версия **1.0.0** основана на [Xray-core `ea4ba94d`](https://github.com/XTLS/Xray-core/commit/ea4ba94dc7e678920fbd9ead8ce0b0194ff7a4e2). В выпуск входят исходные тексты ядра.
+Версия **1.0.1** основана на [Xray-core `d0a99089`](https://github.com/XTLS/Xray-core/commit/d0a99089d135baefd4dc83d57244ca0b407e6d56). В выпуск входят исходные тексты ядра.
 
 ## Что меняет ChaMi Core
 
@@ -27,13 +27,15 @@ ChaMi Core — форк [Xray-core](https://github.com/XTLS/Xray-core). Его �
 | [VLESS через TCP](transport/internet/tcp/dialer.go) и [REALITY](transport/internet/reality/reality.go) | При ошибке установки защищённого соединения ядро освобождает сокет. Дополнительные запросы REALITY ограничены по времени. |
 | [XHTTP](transport/internet/splithttp) | Ядро проверяет HTTP-ответы в режиме пакетной отправки, ограничивает число одновременных отправок и при остановке отменяет ожидающие запросы. |
 | [Hysteria2](transport/internet/hysteria) | Если QUIC-сессия перестала отвечать, ядро может открыть новую для следующих соединений и дать действующим потокам завершиться. |
+| [DNS](app/dns) | Ядро учитывает срок отрицательного ответа из SOA. При запросе A и AAAA оно может сразу вернуть действующий адрес и обновить в фоне недостающее семейство. |
+| [gRPC](transport/internet/grpc) | Закрытие отдельного туннеля отменяет его поток. При остановке исходящего подключения ядро освобождает принадлежащие ему соединения. |
 | [Тайм-ауты](common/signal/timer.go) | После изменения тайм-аута проверка старого таймера больше не прерывает действующее соединение. |
 
 Подробности об изменениях серверного TLS, совместимости конфигураций и версиях зависимостей — в [истории версий](CHANGELOG.md).
 
 ## Платформы
 
-| Система | Что проверено для 1.0.0 |
+| Система | Что проверено для 1.0.1 |
 | --- | --- |
 | Windows | Кросс-сборка консольной программы для x64 и ARM64 |
 | macOS | Сборка для Intel и Apple Silicon, запуск и тесты с детектором гонок на Apple Silicon |
@@ -42,19 +44,21 @@ ChaMi Core — форк [Xray-core](https://github.com/XTLS/Xray-core). Его �
 
 Сборка подтверждает совместимость кода с целевой архитектурой. Для проверки TUN, DNS и восстановления сети нужен запуск в конкретной системе с её настройками и разрешениями.
 
-Ядро применяет правила к поступившему в него трафику. Правило `direct` отправляет данные напрямую. При встраивании проверьте, когда система начинает направлять трафик в туннель и что происходит при его замене. Во время смены сервера отдельный запрос может потребовать повтора.
+Ядро применяет правила к поступившему в него трафику. Правило `direct` отправляет данные напрямую. При встраивании проверьте, когда система начинает направлять трафик в туннель и что происходит при его замене. На Android системное состояние VPN может измениться раньше, чем начнётся передача через туннель. Во время смены сервера отдельный запрос может потребовать повтора.
 
 ## Подключение к проекту на Go
 
 Путь импорта остаётся `github.com/xtls/xray-core`. Чтобы использовать ChaMi Core в существующем проекте с Xray, выполните в каталоге главного модуля следующие команды.
 
 ```sh
-go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.0.0
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.0.1
 go mod tidy
 go list -m github.com/xtls/xray-core
 ```
 
-В выводе последней команды должна появиться замена на `github.com/chami-vpn/chami-core v1.0.0`. Для локальной разработки с соседним каталогом ядра можно указать `go mod edit -replace=github.com/xtls/xray-core=../chami-core`.
+В выводе последней команды должна появиться замена на `github.com/chami-vpn/chami-core v1.0.1`. Для локальной разработки с соседним каталогом ядра можно указать `go mod edit -replace=github.com/xtls/xray-core=../chami-core`.
+
+При обновлении с 1.0.0 проверьте прямые вызовы `splithttp.NewXmuxManager`. Первый аргумент теперь имеет тип `*XmuxConfig`.
 
 ### Совместимость профилей
 
@@ -64,10 +68,10 @@ go list -m github.com/xtls/xray-core
 
 ## Сборка из исходников
 
-Для версии 1.0.0 нужны Git и Go 1.27.5. Пример для macOS и Linux
+Для версии 1.0.1 нужны Git и Go 1.27.5. Пример для macOS и Linux
 
 ```sh
-git clone --branch v1.0.0 --depth 1 https://github.com/chami-vpn/chami-core.git
+git clone --branch v1.0.1 --depth 1 https://github.com/chami-vpn/chami-core.git
 cd chami-core
 go mod download
 go mod verify
@@ -93,12 +97,13 @@ go build -mod=readonly -trimpath -buildvcs=false -ldflags="-buildid=" -o .\chami
 
 ```sh
 go test -race -count=1 ./common/signal ./app/proxyman/outbound \
+  ./transport/internet/grpc/... ./proxy/vless/outbound \
   ./proxy/tun ./proxy/hysteria ./transport/internet/hysteria \
   ./transport/internet/reality ./transport/internet/tcp \
   ./transport/internet/splithttp ./transport/internet/tls
 ```
 
-При подготовке 1.0.0 дополнительно проверили работу на эмуляторах Android и Android TV и на физическом телефоне. Условия и ограничения описаны в [релизе](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.0).
+При подготовке 1.0.1 дополнительно проверили работу на эмуляторах Android и Android TV и на физическом телефоне. Условия и ограничения описаны в [релизе](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.1).
 
 </details>
 
