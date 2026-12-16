@@ -44,9 +44,10 @@ type Handler struct {
 	stop          context.CancelFunc
 	multiplex     *multiplex.Client
 
-	testpre  uint32
-	initpre  sync.Once
-	preConns chan *ConnExpire
+	testpre   uint32
+	initpre   sync.Once
+	preConns  chan *ConnExpire
+	preDemand chan struct{}
 }
 
 type ConnExpire struct {
@@ -188,6 +189,7 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 	if h.testpre > 0 {
 		h.initpre.Do(func() {
 			h.preConns = make(chan *ConnExpire)
+			h.preDemand = make(chan struct{})
 			for range h.testpre { // TODO: randomize
 				go func() {
 					ctx := xctx.ContextWithID(h.ctx, session.NewID())
@@ -199,11 +201,24 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 							}
 							errors.LogWarningInner(ctx, err, "pre-connect failed")
 						} else {
+							ready := &ConnExpire{Conn: conn, Expire: time.Now().Add(2 * time.Minute)}
+							idle := time.NewTimer(time.Until(ready.Expire))
 							select {
 							case <-ctx.Done():
+								idle.Stop()
 								conn.Close()
 								return
-							case h.preConns <- &ConnExpire{Conn: conn, Expire: time.Now().Add(time.Minute * 2)}:
+							case h.preConns <- ready:
+								idle.Stop()
+							case <-idle.C:
+								conn.Close()
+								// Refill only when a request needs a connection again.
+								select {
+								case <-ctx.Done():
+									return
+								case <-h.preDemand:
+									continue
+								}
 							}
 						}
 						// Pace failed attempts too, even when Dial fails immediately.
@@ -223,6 +238,8 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, dialer internet.D
 				return nil, nil, ctx.Err()
 			case <-h.ctx.Done():
 				return nil, nil, h.ctx.Err()
+			case h.preDemand <- struct{}{}:
+				continue
 			case connTime = <-h.preConns:
 			}
 			if time.Now().Before(connTime.Expire) {
