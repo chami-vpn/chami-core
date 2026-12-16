@@ -60,11 +60,12 @@ func (r *IPRecord) getIPs() ([]net.IP, int32, error) {
 var errRecordNotFound = errors.New("record not found")
 
 type dnsRequest struct {
-	reqType dnsmessage.Type
-	domain  string
-	start   time.Time
-	expire  time.Time
-	msg     *dnsmessage.Message
+	dualStack bool
+	reqType   dnsmessage.Type
+	domain    string
+	start     time.Time
+	expire    time.Time
+	msg       *dnsmessage.Message
 }
 
 func genEDNS0Options(clientIP net.IP, padding int) *dnsmessage.Resource {
@@ -155,10 +156,11 @@ func buildReqMsgs(domain string, option dns_feature.IPOption, reqIDGen func() ui
 			msg.Additionals = append(msg.Additionals, *reqOpts)
 		}
 		reqs = append(reqs, &dnsRequest{
-			reqType: dnsmessage.TypeA,
-			domain:  domain,
-			start:   now,
-			msg:     msg,
+			dualStack: option.IPv6Enable,
+			reqType:   dnsmessage.TypeA,
+			domain:    domain,
+			start:     now,
+			msg:       msg,
 		})
 	}
 
@@ -171,10 +173,11 @@ func buildReqMsgs(domain string, option dns_feature.IPOption, reqIDGen func() ui
 			msg.Additionals = append(msg.Additionals, *reqOpts)
 		}
 		reqs = append(reqs, &dnsRequest{
-			reqType: dnsmessage.TypeAAAA,
-			domain:  domain,
-			start:   now,
-			msg:     msg,
+			dualStack: option.IPv4Enable,
+			reqType:   dnsmessage.TypeAAAA,
+			domain:    domain,
+			start:     now,
+			msg:       msg,
 		})
 	}
 
@@ -198,12 +201,6 @@ func parseResponse(payload []byte) (*IPRecord, error) {
 		RCode:     h.RCode,
 		RawHeader: &h,
 	}
-	defer func() {
-		// set to default TTL if no valid TTL is found
-		if ipRecord.Expire.IsZero() {
-			ipRecord.Expire = now.Add(time.Second * dns_feature.DefaultTTL)
-		}
-	}()
 
 L:
 	for {
@@ -215,11 +212,7 @@ L:
 			break
 		}
 
-		ttl := ah.TTL
-		if ttl == 0 {
-			ttl = 1
-		}
-		expire := now.Add(time.Duration(ttl) * time.Second)
+		expire := now.Add(time.Duration(ah.TTL) * time.Second)
 		if ipRecord.Expire.IsZero() || ipRecord.Expire.After(expire) {
 			ipRecord.Expire = expire
 		}
@@ -251,7 +244,47 @@ L:
 		}
 	}
 
+	if ipRecord.isNegative() {
+		// A CNAME may shorten the lifetime but cannot justify caching a
+		// negative answer on its own (RFC 2308, section 5).
+		expire := now
+		if !h.Truncated {
+			expire = now.Add(negativeTTL(&parser))
+		}
+		if ipRecord.Expire.IsZero() || expire.Before(ipRecord.Expire) {
+			ipRecord.Expire = expire
+		}
+	} else if ipRecord.Expire.Equal(now) {
+		// Preserve the existing one-second floor for positive answers.
+		ipRecord.Expire = now.Add(time.Second)
+	} else if ipRecord.Expire.IsZero() {
+		ipRecord.Expire = now.Add(time.Second * dns_feature.DefaultTTL)
+	}
 	return ipRecord, nil
+}
+
+func (r *IPRecord) isNegative() bool {
+	return r != nil && len(r.IP) == 0 && (r.RCode == dnsmessage.RCodeSuccess || r.RCode == dnsmessage.RCodeNameError)
+}
+
+// negativeTTL returns zero if the authority section cannot supply a lifetime.
+func negativeTTL(parser *dnsmessage.Parser) time.Duration {
+	for {
+		h, err := parser.AuthorityHeader()
+		if err != nil {
+			return 0
+		}
+		if h.Type == dnsmessage.TypeSOA && h.Class == dnsmessage.ClassINET {
+			soa, err := parser.SOAResource()
+			if err != nil {
+				return 0
+			}
+			return time.Duration(min(h.TTL, soa.MinTTL, dns_feature.DefaultTTL)) * time.Second
+		}
+		if err := parser.SkipAuthority(); err != nil {
+			return 0
+		}
+	}
 }
 
 // toDnsContext create a new background context with parent inbound, session and dns log

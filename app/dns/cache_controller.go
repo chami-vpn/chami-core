@@ -271,6 +271,15 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
 		dirtyRec = c.dirtyips[req.domain]
 	}
 
+	// The current callers already received the result. Avoid retaining
+	// uncacheable negatives, but still replace a stale record if present.
+	// For a dual lookup keep the expired marker so that arrival order
+	// does not affect reuse of the other family's positive answer.
+	if !req.dualStack && oldRec == nil && dirtyRec == nil && rep.isNegative() && !rep.Expire.After(time.Now()) {
+		c.Unlock()
+		return
+	}
+
 	var pubRecord *IPRecord
 	var pubSuffix string
 

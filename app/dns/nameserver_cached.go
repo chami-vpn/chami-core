@@ -32,7 +32,13 @@ func queryIP(ctx context.Context, s CachedNameserver, domain string, option dns.
 					log.Record(&log.DNSLog{Server: cache.name, Domain: fqdn, Result: ips, Status: log.DNSCacheHit, Elapsed: 0, Error: err})
 					return ips, uint32(ttl), err
 				}
-				if cache.serveStale && (cache.serveExpiredTTL == 0 || cache.serveExpiredTTL < ttl) {
+				if option.IPv4Enable && option.IPv6Enable && len(ips) > 0 {
+					if remaining, refresh := rec.partialHit(option); remaining > 0 {
+						go pull(ctx, s, fqdn, refresh)
+						return ips, remaining, nil
+					}
+				}
+				if cache.serveStale && err == nil && (cache.serveExpiredTTL == 0 || cache.serveExpiredTTL < ttl) {
 					errors.LogDebugInner(ctx, err, cache.name, " cache OPTIMISTE ", fqdn, " -> ", ips)
 					log.Record(&log.DNSLog{Server: cache.name, Domain: fqdn, Result: ips, Status: log.DNSCacheOptimiste, Elapsed: 0, Error: err})
 					go pull(ctx, s, fqdn, option)
@@ -45,6 +51,25 @@ func queryIP(ctx context.Context, s CachedNameserver, domain string, option dns.
 	}
 
 	return fetch(ctx, s, fqdn, option)
+}
+
+// A dual lookup can still use a fresh address when the negative answer
+// for the other family expires. Refresh only that family in the background.
+func (r *record) partialHit(option dns.IPOption) (uint32, dns.IPOption) {
+	positive := r.A
+	switch {
+	case r.A.isNegative():
+		positive = r.AAAA
+		option.IPv6Enable = false
+	case r.AAAA.isNegative():
+		option.IPv4Enable = false
+	default:
+		return 0, option
+	}
+	if _, ttl, err := positive.getIPs(); err == nil && ttl > 0 {
+		return uint32(ttl), option
+	}
+	return 0, option
 }
 
 func pull(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption) {
