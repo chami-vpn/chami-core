@@ -79,12 +79,7 @@ func (c *dialerCache) getHTTPClient(ctx context.Context, dest net.Destination, s
 
 	if !found {
 		transportConfig := streamSettings.ProtocolSettings.(*Config)
-		var xmuxConfig XmuxConfig
-		if transportConfig.Xmux != nil {
-			xmuxConfig = *transportConfig.Xmux
-		}
-
-		xmuxManager = NewXmuxManager(xmuxConfig, func() XmuxConn {
+		xmuxManager = NewXmuxManager(transportConfig.Xmux, func() XmuxConn {
 			return c.createHTTPClient(dest, streamSettings)
 		})
 		c.managers[key] = xmuxManager

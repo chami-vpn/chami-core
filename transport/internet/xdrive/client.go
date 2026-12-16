@@ -395,7 +395,7 @@ func newConnPool(config *splithttp.XmuxConfig, conns int32, newClient func(conte
 		maxConnections = &splithttp.RangeConfig{From: 1, To: 1}
 	}
 	for i := range p.lanes {
-		p.lanes[i].manager = splithttp.NewXmuxManager(splithttp.XmuxConfig{
+		p.lanes[i].manager = splithttp.NewXmuxManager(&splithttp.XmuxConfig{
 			MaxConnections: maxConnections, MaxConcurrency: config.GetMaxConcurrency(),
 			CMaxReuseTimes: config.GetCMaxReuseTimes(), HMaxRequestTimes: config.GetHMaxRequestTimes(),
 			HMaxReusableSecs: config.GetHMaxReusableSecs(), HKeepAlivePeriod: config.GetHKeepAlivePeriod(),

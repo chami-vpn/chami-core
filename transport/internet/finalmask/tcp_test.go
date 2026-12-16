@@ -3,6 +3,7 @@ package finalmask_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	gonet "net"
 	"strings"
@@ -22,31 +23,54 @@ func mustSendRecvTcp(
 ) {
 	t.Helper()
 
-	waitCh := make(chan error)
-
-	go func() {
-		_, err := from.Write(msg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		close(waitCh)
-	}()
-
-	buf := make([]byte, 1024)
-	n, err := io.ReadFull(to, buf[:len(msg)])
-	if err != nil {
+	if err := sendRecvTCP(from, to, msg); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	if n != len(msg) {
-		t.Fatalf("unexpected size: %d", n)
+func sendRecvTCP(from, to net.Conn, msg []byte) error {
+	written := make(chan error, 1)
+	go func() {
+		n, err := from.Write(msg)
+		if err == nil && n != len(msg) {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			from.Close() // Unblock the reader on a failed or short write.
+		}
+		written <- err
+	}()
+	buf := make([]byte, len(msg))
+	_, readErr := io.ReadFull(to, buf)
+	if readErr != nil {
+		to.Close()
 	}
-
-	if !bytes.Equal(buf[:n], msg) {
-		t.Fatalf("unexpected data %q", buf[:n])
+	if err := <-written; err != nil {
+		return err
 	}
+	if readErr != nil {
+		return readErr
+	}
+	if !bytes.Equal(buf, msg) {
+		return fmt.Errorf("unexpected data %q", buf)
+	}
+	return nil
+}
 
-	<-waitCh
+type failingTCPWriter struct{ net.Conn }
+
+func (w failingTCPWriter) Write(p []byte) (int, error) {
+	n, _ := w.Conn.Write(p)
+	return n, io.ErrClosedPipe
+}
+
+func TestSendRecvTCPWriteError(t *testing.T) {
+	a, b := gonet.Pipe()
+	defer a.Close()
+	defer b.Close()
+	if err := sendRecvTCP(failingTCPWriter{a}, b, []byte("test")); err != io.ErrClosedPipe {
+		t.Fatalf("got %v, want closed pipe", err)
+	}
 }
 
 type layerMaskTcp struct {

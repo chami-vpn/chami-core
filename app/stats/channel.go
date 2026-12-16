@@ -3,6 +3,8 @@ package stats
 import (
 	"context"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
@@ -70,11 +72,34 @@ func (c *ChannelImpl) Unsubscribe(subscriber chan interface{}) error {
 
 // Publish implements stats.Channel.
 func (c *ChannelImpl) Publish(ctx context.Context, msg interface{}) {
-	select { // Early exit if channel closed
-	case <-c.closed:
+	c.publish(channelMessage{context: ctx, message: msg})
+}
+
+// PublishWithTimeout lets delivery outlive the caller. Publish returning
+// only guarantees that the message was handed off, not that it was read.
+func PublishWithTimeout(c Channel, msg any, timeout time.Duration) {
+	pub := newTimedMessage(msg, timeout)
+	if impl, ok := c.(*ChannelImpl); ok {
+		impl.publish(pub)
 		return
+	}
+	// Third-party channels have no completion signal. Keep the deadline
+	// in force for asynchronous delivery, as required by the Channel API.
+	c.Publish(pub.context, msg)
+}
+
+func newTimedMessage(msg any, timeout time.Duration) channelMessage {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	return channelMessage{context: ctx, message: msg, finish: cancel}
+}
+
+func (c *ChannelImpl) publish(pub channelMessage) {
+	select {
+	case <-c.closed:
+		if pub.finish != nil {
+			pub.finish()
+		}
 	default:
-		pub := channelMessage{context: ctx, message: msg}
 		if c.blocking {
 			pub.publish(c.channel)
 		} else {
@@ -105,13 +130,7 @@ func (c *ChannelImpl) Start() error {
 			for {
 				select {
 				case pub := <-c.channel: // Published message received
-					for _, sub := range c.Subscribers() { // Concurrency-safe subscribers retrievement
-						if c.blocking {
-							pub.broadcast(sub)
-						} else {
-							pub.broadcastNonBlocking(sub)
-						}
-					}
+					pub.deliver(c.Subscribers(), c.blocking)
 				case <-c.closed: // Channel closed
 					for _, sub := range c.Subscribers() { // Remove all subscribers
 						common.Must(c.Unsubscribe(sub))
@@ -140,6 +159,7 @@ func (c *ChannelImpl) Close() error {
 type channelMessage struct {
 	context context.Context
 	message interface{}
+	finish  func() // only for messages that own their timeout
 }
 
 func (c channelMessage) publish(publisher chan channelMessage) {
@@ -157,17 +177,45 @@ func (c channelMessage) publishNonBlocking(publisher chan channelMessage) {
 	}
 }
 
+func (c channelMessage) deliver(subscribers []chan interface{}, blocking bool) {
+	// Only a timed publication needs to track the last asynchronous send.
+	if c.finish != nil {
+		if blocking || len(subscribers) == 0 {
+			defer c.finish()
+			c.finish = nil
+		} else if len(subscribers) > 1 {
+			var left atomic.Int64
+			left.Store(int64(len(subscribers)))
+			cancel := c.finish
+			c.finish = func() {
+				if left.Add(-1) == 0 {
+					cancel()
+				}
+			}
+		}
+	}
+	for _, sub := range subscribers {
+		if !blocking {
+			select {
+			case sub <- c.message:
+				if c.finish != nil {
+					c.finish()
+				}
+			default:
+				go c.broadcast(sub)
+			}
+		} else {
+			c.broadcast(sub)
+		}
+	}
+}
+
 func (c channelMessage) broadcast(subscriber chan interface{}) {
 	select {
 	case subscriber <- c.message:
 	case <-c.context.Done():
 	}
-}
-
-func (c channelMessage) broadcastNonBlocking(subscriber chan interface{}) {
-	select {
-	case subscriber <- c.message:
-	default: // Create another goroutine to keep sending message
-		go c.broadcast(subscriber)
+	if c.finish != nil {
+		c.finish()
 	}
 }
