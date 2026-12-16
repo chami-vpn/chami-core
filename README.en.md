@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">Русский</a> · <strong>English</strong> &nbsp; | &nbsp; <a href="#quick-start">Quick start</a> · <a href="#build-the-cli">Build&nbsp;the&nbsp;CLI</a> &nbsp; <a href="CHANGELOG.md">Changelog</a> · <a href="SECURITY.md">Security</a>
+  <a href="README.md">Русский</a> · <strong>English</strong> &nbsp; | &nbsp; <a href="#quick-start">Quick&nbsp;start</a> · <a href="#build-the-cli">Build&nbsp;the&nbsp;CLI</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="SECURITY.md">Security</a>
 </p>
 
 **ChaMi Core** is a cross-platform Go networking engine forked from [Xray-core](https://github.com/XTLS/Xray-core). Embed it in an application or build the standalone CLI. The fork focuses on per-destination UDP routing, DNS caching and connection recovery.
