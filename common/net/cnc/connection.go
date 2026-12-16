@@ -2,6 +2,7 @@ package cnc
 
 import (
 	"io"
+	"sync"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -84,6 +85,9 @@ func NewConnection(opts ...ConnectionOption) net.Conn {
 }
 
 type Connection struct {
+	// Both read APIs consume the same buffered remainder. Close must be able
+	// to interrupt a blocked read without acquiring this lock.
+	readMu  sync.Mutex
 	reader  *buf.BufferedReader
 	writer  buf.Writer
 	done    *done.Instance
@@ -93,11 +97,15 @@ type Connection struct {
 }
 
 func (c *Connection) Read(b []byte) (int, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
 	return c.reader.Read(b)
 }
 
 // ReadMultiBuffer implements buf.Reader.
 func (c *Connection) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
 	return c.reader.ReadMultiBuffer()
 }
 
