@@ -11,13 +11,43 @@
 
 ## Проверка
 
-Используйте версию Go из [go.mod](go.mod). Для детектора гонок нужны поддерживаемая платформа и компилятор C. Пример проверки изменений XHTTP
+Для детектора гонок нужны поддерживаемая платформа, компилятор C и доступ к локальным сокетам. Запускайте команды в каталоге ядра с версией Go из [go.mod](go.mod).
+
+### Транспорты и маршрутизация
 
 ```sh
+go mod download
 go mod verify
-go test -race -count=1 ./transport/internet/splithttp
-go build -mod=readonly -o ./chami-core ./main
+go test -mod=readonly -race -count=1 ./transport/internet/splithttp \
+  ./transport/internet/grpc/... ./proxy/vless/outbound ./proxy/tun \
+  ./proxy/hysteria ./transport/internet/hysteria ./transport/internet/reality \
+  ./transport/internet/tcp ./transport/internet/tls ./common/signal
 ```
+
+### Кэш DNS и совместимость профилей
+
+Эта выборка проверяет срок хранения отрицательных ответов, повторный поиск адреса и преобразование вложенных настроек.
+
+```sh
+go test -mod=readonly -race -count=1 \
+  -run '^Test(NegativeCache|ChaMiOutboundCompatibility|ChaMiInvalidNestedOutbound)' \
+  ./app/dns ./infra/conf
+```
+
+### Проверка в приложении
+
+Если приложение уже импортирует Xray-core, для проверки соседнего каталога с ядром можно использовать отдельный файл модуля. В чистой тестовой копии приложения на Linux или macOS выполните следующие команды.
+
+```sh
+cp go.mod local.mod
+cp go.sum local.sum
+go mod edit -modfile=local.mod -replace=github.com/xtls/xray-core=../chami-core
+go list -modfile=local.mod -m github.com/xtls/xray-core
+```
+
+Передавайте `-modfile=local.mod` также в `go build` и `go test`. Не добавляйте `local.mod` и `local.sum` в коммит.
+
+### Результаты
 
 Проверьте также пакеты, которых касается изменение. Для сетевых исправлений сравните подключение, передачу данных, остановку и повторное подключение. При изменении маршрутизации проверьте несколько назначений через один UDP-сокет.
 
