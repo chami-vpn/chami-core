@@ -14,7 +14,6 @@ import (
 	"github.com/xtls/xray-core/common/task"
 
 	"golang.org/x/net/dns/dnsmessage"
-	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -37,7 +36,8 @@ type CacheController struct {
 	pub           *pubsub.Service
 	cacheCleanup  *task.Periodic
 	highWatermark int
-	requestGroup  singleflight.Group
+	queryMu       sync.Mutex
+	queries       map[string]*pendingQuery
 }
 
 func NewCacheController(name string, disableCache bool, serveStale bool, serveExpiredTTL uint32) *CacheController {
@@ -47,6 +47,7 @@ func NewCacheController(name string, disableCache bool, serveStale bool, serveEx
 		serveStale:      serveStale,
 		serveExpiredTTL: -int32(serveExpiredTTL),
 		ips:             make(map[string]*record),
+		queries:         make(map[string]*pendingQuery),
 		pub:             pubsub.NewService(),
 	}
 

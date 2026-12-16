@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"time"
 
 	utls "github.com/refraction-networking/utls"
 	dns_feature "github.com/xtls/xray-core/app/dns/types"
@@ -164,13 +163,6 @@ func (s *DoHNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- er
 		return
 	}
 
-	var deadline time.Time
-	if d, ok := ctx.Deadline(); ok {
-		deadline = d
-	} else {
-		deadline = time.Now().Add(time.Second * 5)
-	}
-
 	for _, req := range reqs {
 		go func(r *dnsRequest) {
 			// generate new context for each req, using same context
@@ -191,7 +183,7 @@ func (s *DoHNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- er
 			// dnsCtx = session.ContextWithMuxPreferred(dnsCtx, true)
 
 			var cancel context.CancelFunc
-			dnsCtx, cancel = context.WithDeadline(dnsCtx, deadline)
+			dnsCtx, cancel = context.WithCancel(dnsCtx)
 			defer cancel()
 
 			b, err := dns.PackMessage(r.msg)

@@ -92,13 +92,6 @@ func (s *QUICNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- e
 		return
 	}
 
-	var deadline time.Time
-	if d, ok := ctx.Deadline(); ok {
-		deadline = d
-	} else {
-		deadline = time.Now().Add(time.Second * 5)
-	}
-
 	for _, req := range reqs {
 		go func(r *dnsRequest) {
 			// generate new context for each req, using same context
@@ -116,7 +109,7 @@ func (s *QUICNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- e
 			})
 
 			var cancel context.CancelFunc
-			dnsCtx, cancel = context.WithDeadline(dnsCtx, deadline)
+			dnsCtx, cancel = context.WithCancel(dnsCtx)
 			defer cancel()
 
 			b, err := dns.PackMessage(r.msg)

@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"net/url"
 	"sync/atomic"
-	"time"
 
 	dns_feature "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/routing"
@@ -127,13 +126,6 @@ func (s *TCPNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- er
 		return
 	}
 
-	var deadline time.Time
-	if d, ok := ctx.Deadline(); ok {
-		deadline = d
-	} else {
-		deadline = time.Now().Add(time.Second * 5)
-	}
-
 	for _, req := range reqs {
 		go func(r *dnsRequest) {
 			dnsCtx := ctx
@@ -148,7 +140,7 @@ func (s *TCPNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- er
 			})
 
 			var cancel context.CancelFunc
-			dnsCtx, cancel = context.WithDeadline(dnsCtx, deadline)
+			dnsCtx, cancel = context.WithCancel(dnsCtx)
 			defer cancel()
 
 			b, err := dns.PackMessage(r.msg)

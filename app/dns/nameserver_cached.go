@@ -65,12 +65,61 @@ func fetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOp
 		key = key + "6"
 	}
 
-	v, _, _ := s.getCacheController().requestGroup.Do(key, func() (any, error) {
-		return doFetch(ctx, s, fqdn, option), nil
-	})
-	ret := v.(result)
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	// Apply the default per caller. A transport deadline inherited from
+	// the first caller could abort another caller's longer wait.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+	cache := s.getCacheController()
+	cache.queryMu.Lock()
+	q := cache.queries[key]
+	if q == nil {
+		// Keep routing metadata but let the last waiter cancel the lookup.
+		shared, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		q = &pendingQuery{done: make(chan struct{}), cancel: cancel}
+		cache.queries[key] = q
+		go func() {
+			defer cancel()
+			q.result = doFetch(shared, s, fqdn, option)
+			cache.queryMu.Lock()
+			if cache.queries[key] == q {
+				delete(cache.queries, key)
+			}
+			close(q.done)
+			cache.queryMu.Unlock()
+		}()
+	}
+	q.waiters++
+	cache.queryMu.Unlock()
 
-	return ret.ips, ret.ttl, ret.error
+	select {
+	case <-ctx.Done():
+		cache.queryMu.Lock()
+		q.waiters--
+		if q.waiters == 0 && cache.queries[key] == q {
+			delete(cache.queries, key)
+			q.cancel()
+		}
+		cache.queryMu.Unlock()
+		return nil, 0, ctx.Err()
+	case <-q.done:
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		return q.ips, q.ttl, q.error
+	}
+}
+
+type pendingQuery struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	result
 }
 
 type result struct {
