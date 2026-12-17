@@ -20,6 +20,7 @@ import (
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/http"
 	"github.com/xtls/xray-core/transport/internet/stat"
+	"github.com/xtls/xray-core/transport/internet/udp"
 )
 
 // Server is a SOCKS 5 proxy server
@@ -189,7 +190,7 @@ func (s *Server) processTCP(ctx context.Context, conn stat.Connection, dispatche
 }
 
 func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {
-	reply := func(ctx context.Context, packet *udp_proto.Packet) {
+	udpServer := udp.NewDispatcher(dispatcher, func(ctx context.Context, packet *udp_proto.Packet) {
 		payload := packet.Payload
 		errors.LogDebug(ctx, "writing back UDP response with ", payload.Len(), " bytes")
 
@@ -217,11 +218,12 @@ func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dis
 
 		conn.Write(udpMessage.Bytes())
 		udpMessage.Release()
-	}
-	routes := udpRoutes{dispatcher: isolatedDispatcher{dispatcher}, reply: reply, flows: make(map[net.Destination]*udpRoute)}
-	defer routes.close()
+	})
+	defer udpServer.RemoveRay()
 
 	inbound := session.InboundFromContext(ctx)
+
+	var dest *net.Destination
 
 	reader := buf.NewPacketReader(conn)
 	var changeRemote sync.Once
@@ -271,8 +273,12 @@ func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dis
 
 			payload.UDP = &destination
 
+			if dest == nil {
+				dest = &destination
+			}
+
 			currentPacketCtx = protocol.ContextWithRequestHeader(currentPacketCtx, request)
-			routes.forDestination(destination).Dispatch(currentPacketCtx, destination, payload)
+			udpServer.Dispatch(currentPacketCtx, *dest, payload)
 		}
 	}
 }

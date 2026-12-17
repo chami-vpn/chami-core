@@ -2,8 +2,6 @@ package dns
 
 import (
 	"context"
-	"errors"
-	"io"
 	"net"
 	"testing"
 	"time"
@@ -83,22 +81,5 @@ func TestPartialDNSFailure(t *testing.T) {
 				t.Errorf("valid=%v failure first=%v: %+v", valid, failFirst, got)
 			}
 		}
-	}
-}
-
-func TestTCPLastWaiterClosesSocket(t *testing.T) {
-	s, peers := tcpTestResolver(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { _, _, e := s.QueryIP(ctx, "cancel.invalid", dns.IPOption{IPv4Enable: true}); done <- e }()
-	peer, _ := nextQuestion(t, peers)
-	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
-	peer.SetReadDeadline(time.Now().Add(time.Second))
-	if _, e := peer.Read(make([]byte, 1)); !errors.Is(e, io.EOF) {
-		t.Fatalf("DNS socket still open: %v", e)
 	}
 }

@@ -143,22 +143,14 @@ func (s *TCPNameServer) sendQuery(ctx context.Context, failures queryErrors, fqd
 				return
 			}
 
-			defer b.Release()
 			conn, err := s.dial(dnsCtx)
 			if err != nil {
 				errors.LogErrorInner(ctx, err, "failed to dial namesever")
 				failures.report(r, err)
 				return
 			}
-			// The shared query stays alive until its last waiter leaves.
-			stopClose := context.AfterFunc(dnsCtx, func() { conn.Close() })
-			defer func() {
-				if stopClose() {
-					conn.Close()
-				}
-			}()
+			defer conn.Close()
 			dnsReqBuf := buf.New()
-			defer dnsReqBuf.Release()
 			err = binary.Write(dnsReqBuf, binary.BigEndian, uint16(b.Len()))
 			if err != nil {
 				errors.LogErrorInner(ctx, err, "binary write failed")
@@ -171,6 +163,7 @@ func (s *TCPNameServer) sendQuery(ctx context.Context, failures queryErrors, fqd
 				failures.report(r, err)
 				return
 			}
+			b.Release()
 
 			_, err = conn.Write(dnsReqBuf.Bytes())
 			if err != nil {
@@ -178,6 +171,7 @@ func (s *TCPNameServer) sendQuery(ctx context.Context, failures queryErrors, fqd
 				failures.report(r, err)
 				return
 			}
+			dnsReqBuf.Release()
 
 			respBuf := buf.New()
 			defer respBuf.Release()
@@ -209,14 +203,7 @@ func (s *TCPNameServer) sendQuery(ctx context.Context, failures queryErrors, fqd
 				return
 			}
 
-			// Serialize publication with removal of the last waiter so that a
-			// cancelled query cannot overwrite a newer response.
-			cache := s.cacheController
-			cache.queryMu.Lock()
-			defer cache.queryMu.Unlock()
-			if dnsCtx.Err() == nil {
-				cache.updateRecord(r, rec)
-			}
+			s.cacheController.updateRecord(r, rec)
 		}(req)
 	}
 }
