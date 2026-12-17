@@ -16,7 +16,7 @@ type waitingResolver struct {
 }
 
 func (r *waitingResolver) getCacheController() *CacheController { return r.cache }
-func (r *waitingResolver) sendQuery(ctx context.Context, _ chan<- error, _ string, _ dns.IPOption) {
+func (r *waitingResolver) sendQuery(ctx context.Context, _ queryErrors, _ string, _ dns.IPOption) {
 	r.started <- ctx
 }
 

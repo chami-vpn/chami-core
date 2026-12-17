@@ -5,6 +5,8 @@ import (
 	go_errors "errors"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
+
 	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
@@ -15,7 +17,7 @@ import (
 type CachedNameserver interface {
 	getCacheController() *CacheController
 
-	sendQuery(ctx context.Context, noResponseErrCh chan<- error, fqdn string, option dns.IPOption)
+	sendQuery(ctx context.Context, failures queryErrors, fqdn string, option dns.IPOption)
 }
 
 // queryIP is called from dns.Server->queryIPTimeout
@@ -153,19 +155,40 @@ type result struct {
 	error
 }
 
+// Transport failures must follow the same family as the response subscription.
+// A failure before building the requests applies to every requested family.
+type queryErrors struct {
+	a, aaaa chan error
+}
+
+func (f queryErrors) report(req *dnsRequest, err error) {
+	if f.a != nil && (req == nil || req.reqType == dnsmessage.TypeA) {
+		f.a <- err
+	}
+	if f.aaaa != nil && (req == nil || req.reqType == dnsmessage.TypeAAAA) {
+		f.aaaa <- err
+	}
+}
+
 func doFetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption) result {
 	sub4, sub6 := s.getCacheController().registerSubscribers(fqdn, option)
 	defer closeSubscribers(sub4, sub6)
 
-	noResponseErrCh := make(chan error, 2)
-	onEvent := func(sub *pubsub.Subscriber) (*IPRecord, error) {
+	var failures queryErrors
+	if sub4 != nil {
+		failures.a = make(chan error, 1)
+	}
+	if sub6 != nil {
+		failures.aaaa = make(chan error, 1)
+	}
+	onEvent := func(sub *pubsub.Subscriber, failed <-chan error) (*IPRecord, error) {
 		if sub == nil {
 			return nil, nil
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case err := <-noResponseErrCh:
+		case err := <-failed:
 			return nil, err
 		case msg := <-sub.Wait():
 			sub.Close()
@@ -174,10 +197,10 @@ func doFetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IP
 	}
 
 	start := time.Now()
-	s.sendQuery(ctx, noResponseErrCh, fqdn, option)
+	s.sendQuery(ctx, failures, fqdn, option)
 
-	rec4, err4 := onEvent(sub4)
-	rec6, err6 := onEvent(sub6)
+	rec4, err4 := onEvent(sub4, failures.a)
+	rec6, err6 := onEvent(sub6, failures.aaaa)
 
 	var errs []error
 	if err4 != nil {
@@ -206,6 +229,16 @@ func merge(option dns.IPOption, rec4 *IPRecord, rec6 *IPRecord, errs ...error) (
 	var rTTL int32 = dns.DefaultTTL
 
 	mergeReq := option.IPv4Enable && option.IPv6Enable
+
+	// A missing cache entry still requires a lookup. Only a completed fetch
+	// with a transport error can use the other family's answer on its own.
+	if mergeReq && len(errs) > 0 {
+		if rec4 == nil && rec6 == nil {
+			return nil, 0, mergeQueryErrors(errs)
+		}
+		option.IPv4Enable = rec4 != nil
+		option.IPv6Enable = rec6 != nil
+	}
 
 	if option.IPv4Enable {
 		ips, ttl, err := rec4.getIPs() // it's safe

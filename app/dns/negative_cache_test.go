@@ -99,7 +99,7 @@ type negativeResolver struct {
 
 func (r *negativeResolver) getCacheController() *CacheController { return r.cache }
 
-func (r *negativeResolver) sendQuery(_ context.Context, _ chan<- error, domain string, option dns.IPOption) {
+func (r *negativeResolver) sendQuery(_ context.Context, _ queryErrors, domain string, option dns.IPOption) {
 	q := dnsmessage.TypeA
 	if option.IPv6Enable {
 		q = dnsmessage.TypeAAAA
@@ -192,9 +192,9 @@ type refreshResolver struct {
 
 func (r *refreshResolver) getCacheController() *CacheController { return r.cache }
 
-func (r *refreshResolver) sendQuery(_ context.Context, errs chan<- error, _ string, option dns.IPOption) {
+func (r *refreshResolver) sendQuery(_ context.Context, errs queryErrors, _ string, option dns.IPOption) {
 	r.requested <- option
-	errs <- context.Canceled
+	errs.report(nil, context.Canceled)
 }
 
 func TestNegativeCachePartialHit(t *testing.T) {
