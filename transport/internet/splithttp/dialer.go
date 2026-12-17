@@ -4,7 +4,6 @@ import (
 	"context"
 	gotls "crypto/tls"
 	"fmt"
-	xctx "github.com/xtls/xray-core/common/ctx"
 	"io"
 	"net/http"
 	"net/http/httptrace"
@@ -19,6 +18,7 @@ import (
 	"github.com/apernet/quic-go/http3"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/pipe"
@@ -488,11 +488,7 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (result stat.Co
 	}
 
 	maxUploadSize := scMaxEachPostBytes.rand()
-	// WithSizeLimit(0) will still allow single bytes to pass, and a lot of
-	// code relies on this behavior. Subtract 1 so that together with
-	// uploadWriter wrapper, exact size limits can be enforced
-	// uploadPipeReader, uploadPipeWriter := pipe.New(pipe.WithSizeLimit(maxUploadSize - 1))
-	uploadPipeReader, uploadPipeWriter := pipe.New(pipe.WithSizeLimit(max(0, maxUploadSize-buf.Size)))
+	uploadPipeReader, uploadPipeWriter := newUploadPipe(streamCtx, maxUploadSize)
 
 	conn.writer = uploadWriter{
 		uploadPipeWriter,
@@ -583,6 +579,14 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (result stat.Co
 	}()
 
 	return stat.Connection(&conn), nil
+}
+
+func newUploadPipe(ctx context.Context, maxUploadSize int32) (*pipe.Reader, *pipe.Writer) {
+	// The pipe permits one more buffer when its length equals the limit.
+	reader, writer := pipe.New(pipe.WithSizeLimit(max(0, maxUploadSize-buf.Size)))
+	// An idle uploader may be blocked in ReadMultiBuffer when its dialer closes.
+	context.AfterFunc(ctx, reader.Interrupt)
+	return reader, writer
 }
 
 // waitForPost preserves packet pacing while allowing Close to stop a pending upload.

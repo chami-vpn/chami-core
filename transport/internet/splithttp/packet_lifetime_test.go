@@ -71,3 +71,33 @@ func TestSplitConnCloseErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestIdleUploadCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		reader, writer := newUploadPipe(ctx, 4096)
+		defer writer.Close()
+		done := make(chan error, 1)
+		go func() {
+			_, err := reader.ReadMultiBuffer()
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("idle upload ended before cancellation")
+		default:
+		}
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err != io.ErrClosedPipe {
+				t.Fatalf("idle upload returned %v", err)
+			}
+		default:
+			t.Fatal("idle upload survived cancellation")
+		}
+	})
+}
