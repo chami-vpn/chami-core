@@ -17,10 +17,15 @@ import (
 // Validator stores valid Shadowsocks users.
 type Validator struct {
 	sync.RWMutex
+	ctx   context.Context
 	users []*protocol.MemoryUser
 
 	behaviorSeed  uint64
 	behaviorFused bool
+}
+
+func NewValidator(ctx context.Context) *Validator {
+	return &Validator{ctx: ctx}
 }
 
 var ErrNotFound = errors.New("Not Found")
@@ -34,12 +39,9 @@ func (v *Validator) Add(u *protocol.MemoryUser) error {
 	if !account.Cipher.IsAEAD() && len(v.users) > 0 {
 		return errors.New("The cipher is not support Single-port Multi-user")
 	}
-	// UDP readers use independent validators for the same account.
-	account.contextOnce.Do(func() {
-		if account.Ctx == nil {
-			account.Ctx, account.Cancel = context.WithCancel(context.Background())
-		}
-	})
+	if account.Ctx == nil && v.ctx != nil {
+		account.Ctx, account.Cancel = context.WithCancel(v.ctx)
+	}
 	v.users = append(v.users, u)
 
 	if !v.behaviorFused {

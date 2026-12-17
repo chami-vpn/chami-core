@@ -29,7 +29,7 @@ func TestHTTP2ShutdownWithPendingResponse(t *testing.T) {
 	addr := server.Listener.Addr().(*net.TCPAddr)
 	pin := sha256.Sum256(server.Certificate().Raw)
 	settings := &internet.MemoryStreamConfig{ProtocolSettings: &Config{}, SecuritySettings: &tls.Config{NextProtocol: []string{"h2"}, PinnedPeerCertSha256: [][]byte{pin[:]}}}
-	cache := newDialerCache().(*dialerCache)
+	cache := testDialer(t, settings)
 	defer cache.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

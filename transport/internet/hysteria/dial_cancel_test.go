@@ -11,9 +11,19 @@ import (
 	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
 )
 
+type pipeMask struct {
+	internet.UDPMask
+	conn net.PacketConn
+}
+
+func (m pipeMask) WrapPacketConnClient(_ context.Context, c net.PacketConn, _ *net.Destination, _ *internet.MaskDialer) (net.PacketConn, error) {
+	if c != nil {
+		c.Close()
+	}
+	return m.conn, nil
+}
 func TestCancelDialWithProxyPipe(t *testing.T) {
 	c, ctx, _ := newRecoveryClient(t)
 	// Model dialerProxy without changing the process-wide system dialer.
@@ -22,10 +32,8 @@ func TestCancelDialWithProxyPipe(t *testing.T) {
 	down, peer := pipe.New()
 	defer up.Interrupt()
 	defer peer.Close()
-	c.finalMask = finalmask.NewFinalMask(nil, nil, nil, nil, func(context.Context, net.Destination) (net.PacketConn, net.Addr, error) {
-		conn := cnc.NewConnection(cnc.ConnectionInputMulti(writer), cnc.ConnectionOutputMultiUDP(down))
-		return &internet.FakePacketConn{Conn: conn}, &net.UDPAddr{IP: net.LocalHostIP.IP(), Port: 443}, nil
-	}, nil)
+	connPipe := cnc.NewConnection(cnc.ConnectionInputMulti(writer), cnc.ConnectionOutputMultiUDP(down))
+	c.finalMask = internet.NewFinalMask(nil, []internet.UDPMask{pipeMask{conn: &internet.FakePacketConn{Conn: connPipe}}}, nil)
 	canceled, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
@@ -44,7 +52,7 @@ func TestCancelDialWithProxyPipe(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("dial cancellation waited for the proxy to close")
 	}
-	c.finalMask = nil
+	c.finalMask = internet.FinalMask{}
 	conn, err := c.tcp(ctx)
 	if err != nil {
 		t.Fatal(err)

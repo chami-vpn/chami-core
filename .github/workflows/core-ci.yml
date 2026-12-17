@@ -34,7 +34,7 @@ jobs:
         run: |
           go test -mod=readonly -race -count=1 ./common/signal ./app/proxyman/outbound \
             ./app/dispatcher ./app/log ./proxy ./proxy/shadowsocks ./proxy/freedom ./proxy/tun ./proxy/hysteria \
-            ./transport/internet/hysteria ./transport/internet/reality ./transport/internet/tcp \
+            ./transport/internet/hysteria ./transport/internet/reality ./transport/internet/raw \
             ./transport/internet/splithttp ./transport/internet/tls
       - name: Configuration compatibility
         run: |

@@ -3,6 +3,7 @@ package outbound
 import (
 	"context"
 	"errors"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	stdnet "net"
 	"testing"
 	"testing/synctest"
@@ -40,11 +41,12 @@ func TestPreconnectIdle(t *testing.T) {
 		h.ctx, h.stop = context.WithCancel(t.Context())
 		defer h.Close()
 		d := &idleDialer{attempts: make(chan struct{}, 1), replies: make(chan stat.Connection)}
+		h.parent = &proxyman.Handler{Transport: d}
 		request := func() {
 			ctx, cancel := context.WithCancel(session.ContextWithOutbounds(t.Context(), []*session.Outbound{{Target: dest}}))
 			defer cancel()
 			done := make(chan error, 1)
-			go func() { done <- h.Process(ctx, &buf.Link{}, d) }()
+			go func() { done <- h.Process(ctx, &buf.Link{}) }()
 			select {
 			case <-d.attempts:
 			case <-time.After(time.Second):

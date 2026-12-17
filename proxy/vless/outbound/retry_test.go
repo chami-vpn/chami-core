@@ -3,6 +3,7 @@ package outbound
 import (
 	"context"
 	"errors"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -34,8 +35,9 @@ func TestCancelDialRetry(t *testing.T) {
 		ctx, cancel := context.WithCancel(session.ContextWithOutbounds(t.Context(), []*session.Outbound{{Target: dest}}))
 		defer cancel()
 		d := new(failingDialer)
+		h.parent = &proxyman.Handler{Transport: d}
 		result := make(chan error, 1)
-		go func() { result <- h.Process(ctx, &buf.Link{}, d) }()
+		go func() { result <- h.Process(ctx, &buf.Link{}) }()
 		synctest.Wait()
 		if d.calls.Load() != 2 {
 			t.Fatalf("expected two attempts before backoff, got %d", d.calls.Load())
@@ -46,7 +48,7 @@ func TestCancelDialRetry(t *testing.T) {
 		if !errors.Is(err, context.Canceled) || d.calls.Load() != 2 || time.Since(start) != 0 {
 			t.Fatalf("after cancellation: %d attempts, %s elapsed, %v", d.calls.Load(), time.Since(start), err)
 		}
-		if err := h.Process(ctx, &buf.Link{}, d); !errors.Is(err, context.Canceled) || d.calls.Load() != 2 {
+		if err := h.Process(ctx, &buf.Link{}); !errors.Is(err, context.Canceled) || d.calls.Load() != 2 {
 			t.Fatalf("already canceled: %d attempts, %v", d.calls.Load(), err)
 		}
 	})

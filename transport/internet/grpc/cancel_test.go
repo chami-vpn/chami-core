@@ -13,9 +13,9 @@ func TestCanceledClientLookup(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	settings := &internet.MemoryStreamConfig{ProtocolSettings: &Config{}}
-	defer settings.Close()
+	d := testDialer(t, settings)
 	dest := xnet.TCPDestination(xnet.LocalHostIP, 12345)
-	if conn, err := getGrpcClient(ctx, dest, settings); !errors.Is(err, context.Canceled) || conn != nil {
+	if conn, err := d.getGrpcClient(ctx, dest); !errors.Is(err, context.Canceled) || conn != nil {
 		t.Fatalf("canceled dial created a client: %v", err)
 	}
 }

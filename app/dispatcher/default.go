@@ -372,7 +372,7 @@ func (d *DefaultDispatcher) sniff(ctx context.Context, cReader *cachedReader, me
 	payload := buf.NewWithSize(32767)
 	defer payload.Release()
 
-	sniffer := NewSniffer(ctx, d.fdns)
+	sniffer := NewSniffer(d.fdns)
 
 	metaresult, metadataErr := sniffer.SniffMetadata(ctx)
 

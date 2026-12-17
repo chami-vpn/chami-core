@@ -32,12 +32,11 @@ func TestXHTTPFailedTLSClosesSocket(t *testing.T) {
 				}
 				closed <- err
 			}()
-			cache := newDialerCache().(*dialerCache)
-			defer cache.Close()
 			settings := &internet.MemoryStreamConfig{
 				ProtocolSettings: &Config{},
 				SecuritySettings: &tls.Config{ServerName: "localhost", Fingerprint: "chrome", NextProtocol: []string{alpn}},
 			}
+			cache := testDialer(t, settings)
 			client := cache.createHTTPClient(xnet.DestinationFromAddr(l.Addr()), settings)
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()

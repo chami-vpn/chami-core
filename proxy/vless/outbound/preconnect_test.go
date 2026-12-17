@@ -3,6 +3,7 @@ package outbound
 import (
 	"context"
 	"errors"
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"testing"
 	"time"
 
@@ -36,8 +37,9 @@ func TestPreconnectRetry(t *testing.T) {
 	defer h.stop()
 	ctx := session.ContextWithOutbounds(t.Context(), []*session.Outbound{{Target: dest}})
 	d := &preconnectDialer{attempts: make(chan time.Time)}
+	h.parent = &proxyman.Handler{Transport: d}
 	result := make(chan error, 1)
-	go func() { result <- h.Process(ctx, &buf.Link{}, d) }()
+	go func() { result <- h.Process(ctx, &buf.Link{}) }()
 	next := func() time.Time {
 		t.Helper()
 		select {

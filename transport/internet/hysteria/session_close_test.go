@@ -1,6 +1,7 @@
 package hysteria
 
 import (
+	"context"
 	"errors"
 	"io"
 	"testing"
@@ -34,13 +35,11 @@ func TestSessionWriteAndClose(t *testing.T) {
 }
 
 func TestUDPCleanupStopsOnShutdown(t *testing.T) {
-	m := &udpSessionManager{}
+	ctx, cancel := context.WithCancel(t.Context())
+	m := &udpSessionManager{ctx: ctx}
 	done := make(chan struct{})
 	go func() { m.clean(); close(done) }()
-	// Match the shutdown path in run after ReceiveDatagram returns.
-	m.Lock()
-	m.closed = true
-	m.Unlock()
+	cancel()
 	select {
 	case <-done:
 	case <-time.After(5 * idleCleanupInterval):

@@ -44,10 +44,10 @@ func TestDownloadLifetime(t *testing.T) {
 	addr := s.Listener.Addr().(*net.TCPAddr)
 	dest := net.TCPDestination(net.IPAddress(addr.IP), net.Port(addr.Port))
 	settings := &internet.MemoryStreamConfig{ProtocolSettings: &Config{Mode: "packet-up"}}
-	defer settings.Close()
+	d := testDialer(t, settings)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	c, err := Dial(ctx, dest, settings)
+	c, err := d.Dial(ctx, dest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestDownloadLifetime(t *testing.T) {
 	}
 	ctx, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
-	c2, err := Dial(ctx, dest, settings)
+	c2, err := d.Dial(ctx, dest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestCancelBeforeGotConn(t *testing.T) {
 	addr := server.Listener.Addr().(*net.TCPAddr)
 	dest := net.TCPDestination(net.IPAddress(addr.IP), net.Port(addr.Port))
 	settings := &internet.MemoryStreamConfig{ProtocolSettings: &Config{Mode: "packet-up"}}
-	defer settings.Close()
+	d := testDialer(t, settings)
 	entered, release := make(chan struct{}), make(chan struct{})
 	defer close(release)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -96,7 +96,7 @@ func TestCancelBeforeGotConn(t *testing.T) {
 	}})
 	result := make(chan error, 1)
 	go func() {
-		c, err := Dial(ctx, dest, settings)
+		c, err := d.Dial(ctx, dest)
 		if c != nil {
 			c.Close()
 		}
@@ -144,10 +144,10 @@ func TestStreamUpCloseBothRequests(t *testing.T) {
 			NextProtocol:         []string{"h2"},
 		},
 	}
-	defer settings.Close()
+	d := testDialer(t, settings)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	c, err := Dial(ctx, net.TCPDestination(net.IPAddress(addr.IP), net.Port(addr.Port)), settings)
+	c, err := d.Dial(ctx, net.TCPDestination(net.IPAddress(addr.IP), net.Port(addr.Port)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,4 +167,35 @@ func TestStreamUpCloseBothRequests(t *testing.T) {
 	waitBoth(arrived)
 	c.Close()
 	waitBoth(stopped)
+}
+
+func TestDialerClosePendingDownload(t *testing.T) {
+	arrived, stopped, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(arrived)
+		select {
+		case <-r.Context().Done():
+			close(stopped)
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	d := testDialer(t, &internet.MemoryStreamConfig{ProtocolSettings: &Config{Mode: "packet-up"}})
+	c, err := d.Dial(t.Context(), net.DestinationFromAddr(server.Listener.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	select {
+	case <-arrived:
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing request")
+	}
+	d.Close()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("request survived dialer shutdown")
+	}
 }

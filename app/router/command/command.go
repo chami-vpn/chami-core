@@ -9,6 +9,7 @@ import (
 	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/core/runtime"
 	"google.golang.org/grpc"
 )
 
@@ -80,7 +81,8 @@ func (s *routingServer) TestRoute(ctx context.Context, request *TestRouteRequest
 		return nil, err
 	}
 	if request.PublishResult && s.routingStats != nil {
-		stats.PublishWithTimeout(s.routingStats, route, 4*time.Second)
+		publishCtx, _ := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
+		s.routingStats.Publish(publishCtx, route)
 	}
 	return AsProtobufMessage(request.FieldSelectors)(route), nil
 }
@@ -131,6 +133,6 @@ func (s *service) Register(server *grpc.Server) {
 	server.RegisterService(&vCoreDesc, rs)
 }
 
-func NewService(_ context.Context, _ *Config, deps commander.Dependencies) (commander.Service, error) {
-	return &service{router: deps.Router}, nil
+func NewService(ctx context.Context, _ *Config) (commander.Service, error) {
+	return &service{router: runtime.MustFromContext(ctx).Router}, nil
 }

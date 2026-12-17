@@ -7,7 +7,6 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"io"
-	"sync"
 
 	"google.golang.org/protobuf/proto"
 
@@ -27,9 +26,8 @@ type MemoryAccount struct {
 	Key        []byte
 	Password   string
 
-	contextOnce sync.Once
-	Ctx         context.Context
-	Cancel      context.CancelFunc
+	Ctx    context.Context
+	Cancel context.CancelFunc
 }
 
 var ErrIVNotUnique = errors.New("IV is not unique")

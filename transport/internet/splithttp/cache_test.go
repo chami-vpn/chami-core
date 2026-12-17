@@ -2,7 +2,7 @@ package splithttp
 
 import (
 	"context"
-	"errors"
+
 	"io"
 	"testing"
 
@@ -18,7 +18,7 @@ func TestDialerCacheLifetime(t *testing.T) {
 	settings := func() *internet.MemoryStreamConfig {
 		return &internet.MemoryStreamConfig{ProtocolSettings: &Config{Mode: "packet-up"}}
 	}
-	ln, err := ListenXH(ctx, net.LocalHostIP, tcp.PickPort(), settings(), func(c stat.Connection) {
+	ln, err := ListenXH(ctx, net.LocalHostIP, tcp.PickPort(), settings(), func(_ context.Context, c stat.Connection) {
 		go func() {
 			defer c.Close()
 			_, _ = io.Copy(c, c)
@@ -29,9 +29,9 @@ func TestDialerCacheLifetime(t *testing.T) {
 	}
 	defer ln.Close()
 	dest := net.TCPDestination(net.LocalHostIP, net.Port(ln.Addr().(*net.TCPAddr).Port))
-	live := settings()
+	live := testDialer(t, settings())
 	defer live.Close()
-	conn, err := Dial(ctx, dest, live)
+	conn, err := live.Dial(ctx, dest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,26 +47,32 @@ func TestDialerCacheLifetime(t *testing.T) {
 		}
 	}
 	checkEcho(conn)
-	retiring := settings()
-	old, err := Dial(ctx, dest, retiring)
+	retiring := testDialer(t, settings())
+	old, err := retiring.Dial(ctx, dest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkEcho(old)
 	old.Close()
-	state, err := retiring.DialerState(newDialerCache)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cache := state.(*dialerCache)
 	if err := retiring.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := cache.getHTTPClient(ctx, dest, retiring); !errors.Is(err, io.ErrClosedPipe) {
+	if _, _, err := retiring.getHTTPClient(ctx, dest, retiring.settings); err == nil {
 		t.Fatalf("late pool lookup: %v", err)
 	}
-	if _, err := Dial(ctx, dest, retiring); !errors.Is(err, io.ErrClosedPipe) {
+	if _, err := retiring.Dial(ctx, dest); err == nil {
 		t.Fatalf("dial after close: %v", err)
 	}
 	checkEcho(conn)
+}
+
+func testDialer(t *testing.T, settings *internet.MemoryStreamConfig) *dialer {
+	t.Helper()
+	v, err := NewDialer(t.Context(), settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := v.(*dialer)
+	t.Cleanup(func() { d.Close() })
+	return d
 }

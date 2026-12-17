@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
@@ -109,18 +110,8 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 
 	// Template requests use the host from each URL unless a front is configured.
 	if config.Service != "template" && streamSettings.Destination == nil && dest.Address != nil {
-		// Copy configuration only. The original owns its dialer lock and pools.
-		streamSettings = &internet.MemoryStreamConfig{
-			Destination:      new(net.TCPDestination(dest.Address, dest.Port)),
-			ProtocolName:     streamSettings.ProtocolName,
-			ProtocolSettings: streamSettings.ProtocolSettings,
-			SecurityType:     streamSettings.SecurityType,
-			SecuritySettings: streamSettings.SecuritySettings,
-			FinalMask:        streamSettings.FinalMask,
-			QuicParams:       streamSettings.QuicParams,
-			SocketSettings:   streamSettings.SocketSettings,
-			DownloadSettings: streamSettings.DownloadSettings,
-		}
+		streamSettings = new(*streamSettings)
+		streamSettings.Destination = new(net.TCPDestination(dest.Address, dest.Port))
 	}
 
 	root, err := newStorage(streamSettings, config)
@@ -144,7 +135,11 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		r := lazyRing(session, depth, ids)
 		errors.LogInfo(ctx, "opened session ", session, " in ", depth, " slots")
 		first := make(chan []byte, 1) // Slot zero can arrive after the announcement deadline.
-		conn := newSlotConn(context.Background(), slots, r.Up, r.Down, p, nil, first, release)
+		connCtx, cancelConn := xctx.ContextWithParents(context.WithoutCancel(ctx), streamSettings.FinalMask.OwnerCtx)
+		conn := newSlotConn(connCtx, slots, r.Up, r.Down, p, nil, first, func() {
+			cancelConn()
+			release()
+		})
 		conn.publishWG.Go(func() {
 			announce, _ := json.Marshal(r)
 			file := driveFile{}
@@ -175,7 +170,11 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		return nil, errors.New("failed to announce session ", session).Base(err)
 	}
 	errors.LogInfo(ctx, "opened session ", session)
-	return newConn(context.Background(), wal, uplinkPrefix(session), downlinkPrefix(session), p, false, release), nil
+	connCtx, cancelConn := xctx.ContextWithParents(context.WithoutCancel(ctx), streamSettings.FinalMask.OwnerCtx)
+	return newConn(connCtx, wal, uplinkPrefix(session), downlinkPrefix(session), p, false, func() {
+		cancelConn()
+		release()
+	}), nil
 }
 
 type Listener struct {
@@ -223,7 +222,7 @@ func Serve(ctx context.Context, address net.Address, port net.Port, streamSettin
 		return nil, err
 	}
 
-	listenerCtx, cancel := context.WithCancel(context.Background())
+	listenerCtx, cancel := context.WithCancel(ctx)
 	listener := &Listener{
 		ctx:           listenerCtx,
 		cancel:        cancel,
@@ -303,7 +302,7 @@ func (l *Listener) acceptPending(logCtx context.Context) (bool, error) {
 			}
 			if conn != nil {
 				accepted = true
-				l.addConn(conn)
+				l.addConn(l.ctx, conn)
 			}
 		}
 		l.announcements[listed.Name] = a

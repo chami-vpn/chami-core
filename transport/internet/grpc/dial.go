@@ -2,7 +2,6 @@ package grpc
 
 import (
 	"context"
-	"io"
 	"reflect"
 	"sync"
 	"time"
@@ -24,51 +23,57 @@ import (
 	"google.golang.org/grpc/keepalive"
 )
 
-func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (stat.Connection, error) {
+type dialer struct {
+	ctx      context.Context
+	settings *internet.MemoryStreamConfig
+
+	mu      sync.Mutex
+	closed  bool
+	clients map[net.Destination]*grpc.ClientConn
+}
+
+func NewDialer(ctx context.Context, streamSettings *internet.MemoryStreamConfig) (internet.Dialer, error) {
+	return &dialer{
+		ctx:      ctx,
+		settings: streamSettings,
+		clients:  make(map[net.Destination]*grpc.ClientConn),
+	}, nil
+}
+
+func (d *dialer) Close() error {
+	d.mu.Lock()
+	d.closed = true
+	clients := d.clients
+	d.clients = nil
+	d.mu.Unlock()
+
+	var errs []error
+	for _, conn := range clients {
+		if err := conn.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Combine(errs...)
+}
+
+func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connection, error) {
 	errors.LogInfo(ctx, "creating connection to ", dest)
 
-	conn, err := dialgRPC(ctx, dest, streamSettings)
+	conn, err := d.dialgRPC(ctx, dest)
 	if err != nil {
 		return nil, errors.New("failed to dial gRPC").Base(err)
 	}
 	return stat.Connection(conn), nil
 }
 
-// Streams share a client only within one outbound. Closing its settings
-// retires the pool, including clients with no active RPCs.
-type clientPool struct {
-	mu      sync.Mutex
-	clients map[net.Destination]*grpc.ClientConn
-}
+func (d *dialer) dialgRPC(ctx context.Context, dest net.Destination) (net.Conn, error) {
+	grpcSettings := d.settings.ProtocolSettings.(*Config)
 
-func newClientPool() io.Closer {
-	return &clientPool{clients: make(map[net.Destination]*grpc.ClientConn)}
-}
-
-func (p *clientPool) Close() error {
-	p.mu.Lock()
-	clients := p.clients
-	p.clients = nil
-	p.mu.Unlock()
-	for _, client := range clients {
-		client.Close()
-	}
-	return nil
-}
-
-func dialgRPC(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (net.Conn, error) {
-	grpcSettings := streamSettings.ProtocolSettings.(*Config)
-
-	conn, err := getGrpcClient(ctx, dest, streamSettings)
+	conn, err := d.getGrpcClient(ctx, dest)
 	if err != nil {
 		return nil, errors.New("Cannot dial gRPC").Base(err)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	client := encoding.NewGRPCServiceClient(conn)
-	// Each stream owns its cancellation. Closing a stream must interrupt
-	// a pending Recv without shutting down the shared ClientConn.
 	streamCtx, cancel := context.WithCancel(ctx)
 	if grpcSettings.MultiMode {
 		errors.LogDebug(ctx, "using gRPC multi mode service name: `"+grpcSettings.getServiceName()+"` stream name: `"+grpcSettings.getTunMultiStreamName()+"`")
@@ -90,31 +95,37 @@ func dialgRPC(ctx context.Context, dest net.Destination, streamSettings *interne
 	return encoding.NewHunkConn(grpcService, cancel, nil), nil
 }
 
-func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (*grpc.ClientConn, error) {
+func (d *dialer) getGrpcClient(ctx context.Context, dest net.Destination) (*grpc.ClientConn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	state, err := streamSettings.DialerState(newClientPool)
-	if err != nil {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if err := d.ctx.Err(); err != nil {
 		return nil, err
 	}
-	pool := state.(*clientPool)
-	pool.mu.Lock()
-	defer pool.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	// Close may have retired the pool after DialerState returned.
-	if pool.clients == nil {
-		return nil, io.ErrClosedPipe
-	}
-	if client := pool.clients[dest]; client != nil && client.GetState() != connectivity.Shutdown {
-		return client, nil
+	if d.closed {
+		return nil, errors.New("gRPC dialer closed")
 	}
 
+	streamSettings := d.settings
 	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 	grpcSettings := streamSettings.ProtocolSettings.(*Config)
+
+	if client, found := d.clients[dest]; found && client.GetState() != connectivity.Shutdown {
+		return client, nil
+	}
+
+	// Reconnects need the dial metadata, not the first stream's context.
+	id := c.IDFromContext(ctx)
+	chain := session.OutboundsFromContext(ctx)
+	outbounds := make([]*session.Outbound, len(chain))
+	for i, ob := range chain {
+		snapshot := *ob
+		outbounds[i] = &snapshot
+	}
 
 	dialOptions := []grpc.DialOption{
 		grpc.WithConnectParams(grpc.ConnectParams{
@@ -146,16 +157,10 @@ func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *in
 			}
 			address := net.ParseAddress(rawHost)
 
-			gctx = c.ContextWithID(gctx, c.IDFromContext(ctx))
-			gctx = session.ContextWithOutbounds(gctx, session.OutboundsFromContext(ctx))
-			gctx = session.ContextWithTimeoutOnly(gctx, true)
+			gctx = c.ContextWithID(gctx, id)
+			gctx = session.ContextWithOutbounds(gctx, outbounds)
 
-			var c net.Conn
-			if streamSettings.FinalMask != nil {
-				c, err = streamSettings.FinalMask.DialTCP(gctx, net.TCPDestination(address, port))
-			} else {
-				c, err = internet.DialSystem(gctx, net.TCPDestination(address, port), streamSettings.SocketSettings)
-			}
+			c, err := streamSettings.FinalMask.DialTCP(gctx, net.TCPDestination(address, port))
 			if err == nil {
 				if tlsConfig != nil {
 					config := tlsConfig.GetTLSConfig(tls.WithDestination(dest))
@@ -208,26 +213,25 @@ func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *in
 		"passthrough:///"+net.JoinHostPort(grpcDestHost, dest.Port.String()),
 		dialOptions...,
 	)
-	if err == nil {
-		userAgent := grpcSettings.UserAgent
-		// It's NOT recommended to set the UA of gRPC connections to that of real browsers, as they are fundamentally incapable of initiating real gRPC connections.
-		switch userAgent {
-		case "chrome", "":
-			userAgent = utils.ChromeUA
-		case "firefox":
-			userAgent = utils.FirefoxUA
-		case "edge":
-			userAgent = utils.MSEdgeUA
-		case "golang":
-			userAgent = ""
-		}
-		setUserAgent(conn, userAgent)
-		// Let the first RPC start the connection. An eager Connect would
-		// outlive a canceled caller even if no stream was opened.
-		pool.clients[dest] = conn
+	if err != nil {
+		return nil, err
 	}
-
-	return conn, err
+	userAgent := grpcSettings.UserAgent
+	// It's NOT recommended to set the UA of gRPC connections to that of real browsers, as they are fundamentally incapable of initiating real gRPC connections.
+	switch userAgent {
+	case "chrome", "":
+		userAgent = utils.ChromeUA
+	case "firefox":
+		userAgent = utils.FirefoxUA
+	case "edge":
+		userAgent = utils.MSEdgeUA
+	case "golang":
+		userAgent = ""
+	}
+	setUserAgent(conn, userAgent)
+	conn.Connect()
+	d.clients[dest] = conn
+	return conn, nil
 }
 
 // setUserAgent overrides the user-agent on a ClientConn to remove the

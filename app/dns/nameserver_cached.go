@@ -75,7 +75,12 @@ func (r *record) partialHit(option dns.IPOption) (uint32, dns.IPOption) {
 }
 
 func pull(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption) {
-	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+	// Refresh independently of the expired query, within the DNS server lifetime.
+	root := context.WithoutCancel(ctx)
+	if _, ok := ctx.Value(dnsKey{}).(*DNS); ok {
+		root = toDnsContext(ctx, s.getCacheController().name)
+	}
+	nctx, cancel := context.WithTimeout(root, 8*time.Second)
 	defer cancel()
 
 	fetch(nctx, s, fqdn, option)
@@ -101,6 +106,9 @@ func fetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOp
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
+		if server, ok := ctx.Value(dnsKey{}).(*DNS); ok {
+			defer context.AfterFunc(server.ctx, cancel)()
+		}
 	}
 	cache := s.getCacheController()
 	cache.queryMu.Lock()
@@ -112,6 +120,9 @@ func fetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOp
 		cache.queries[key] = q
 		go func() {
 			defer cancel()
+			if server, ok := ctx.Value(dnsKey{}).(*DNS); ok {
+				defer context.AfterFunc(server.ctx, cancel)()
+			}
 			q.result = doFetch(shared, s, fqdn, option)
 			cache.queryMu.Lock()
 			if cache.queries[key] == q {

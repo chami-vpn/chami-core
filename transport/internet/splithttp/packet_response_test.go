@@ -18,7 +18,7 @@ import (
 func packetClient(t *testing.T, server *httptest.Server) *DefaultDialerClient {
 	t.Helper()
 	addr := server.Listener.Addr().(*net.TCPAddr)
-	c := (&dialerCache{}).createHTTPClient(net.TCPDestination(net.IPAddress(addr.IP), net.Port(addr.Port)), &internet.MemoryStreamConfig{ProtocolSettings: &Config{}}).(*DefaultDialerClient)
+	c := (&dialer{}).createHTTPClient(net.TCPDestination(net.IPAddress(addr.IP), net.Port(addr.Port)), &internet.MemoryStreamConfig{ProtocolSettings: &Config{}}).(*DefaultDialerClient)
 	t.Cleanup(func() { c.Close() })
 	return c
 }
@@ -128,7 +128,7 @@ func TestHTTP1CloseDuringUpload(t *testing.T) {
 	defer s.Close()
 	defer close(release)
 	addr := s.Listener.Addr().(*net.TCPAddr)
-	c, err := Dial(context.Background(), net.TCPDestination(net.IPAddress(addr.IP), net.Port(addr.Port)), &internet.MemoryStreamConfig{ProtocolSettings: &Config{Mode: "packet-up"}})
+	c, err := testDialer(t, &internet.MemoryStreamConfig{ProtocolSettings: &Config{Mode: "packet-up"}}).Dial(t.Context(), net.TCPDestination(net.IPAddress(addr.IP), net.Port(addr.Port)))
 	if err != nil {
 		t.Fatal(err)
 	}
