@@ -12,24 +12,28 @@
 
 **ChaMi Core** is a cross-platform Go networking engine forked from [Xray-core](https://github.com/XTLS/Xray-core). Embed it in an application or build the standalone CLI. The fork focuses on per-destination UDP routing, DNS caching and connection recovery.
 
-[**Release 1.0.1**](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.1) includes source code based on [Xray-core `d0a99089`](https://github.com/XTLS/Xray-core/commit/d0a99089d135baefd4dc83d57244ca0b407e6d56). [Compare with 1.0.0 →](https://github.com/chami-vpn/chami-core/compare/v1.0.0...v1.0.1)
+[**Release 1.1.1**](https://github.com/chami-vpn/chami-core/releases/tag/v1.1.1) includes source code based on [Xray-core `88227214`](https://github.com/XTLS/Xray-core/commit/8822721443495f2e03a5eb468924d522b87d6b7d). [Compare with 1.0.1 →](https://github.com/chami-vpn/chami-core/compare/v1.0.1...v1.1.1)
+
+In **1.1.1**, XHTTP shutdown releases idle uploads. When an A or AAAA lookup fails, DNS keeps valid addresses from the other family. If you maintain a Go integration, review the [API changes](CHANGELOG.md) before upgrading.
 
 ## Quick start
 
 If your Go project already imports Xray-core, run these commands in the main module directory.
 
 ```sh
-go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.0.1
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.1.1
 go mod tidy
 go list -m github.com/xtls/xray-core
 ```
 
-Look for `=> github.com/chami-vpn/chami-core v1.0.1` in the output. Keep the original `github.com/xtls/xray-core` import path.
+Look for `=> github.com/chami-vpn/chami-core v1.1.1` in the output. Keep the original `github.com/xtls/xray-core` import path.
 
 <details>
-<summary><strong>Upgrading from 1.0.0 and profiles</strong></summary>
+<summary><strong>Upgrading from 1.0.1 · Go API and JSON profiles</strong></summary>
 
-If you call [`splithttp.NewXmuxManager`](transport/internet/splithttp/mux.go) directly, pass `&cfg` in place of `cfg`. The function now accepts `*XmuxConfig`. This change requires no JSON edits.
+The [transport registry](core/transports.go) uses `raw` and `xhttp`. JSON profiles still accept `tcp`, `raw`, `splithttp` and `xhttp`. Renaming these values is optional.
+
+If you import `transport/internet/tcp` directly, switch to `transport/internet/raw`. Custom transports now provide `NewDialer`. Check the signatures of `proxy.Outbound.Process`, `core.NewInboundProxy` and `core.NewOutboundProxy` before rebuilding. See the [integration notes](CHANGELOG.md).
 
 The core accepts flat Xray settings and [nested configurations](infra/conf/nested_outbound_test.go) for a single server.
 
@@ -50,17 +54,17 @@ Use separate outbounds for multiple servers. Standard Xray validation applies af
 | [UDP over TUN](proxy/tun/udp_fullcone.go) | The core selects a route for each destination. A socket can send to both direct and proxied destinations without carrying the first route over to the next destination. |
 | [DNS](app/dns/negative_cache_test.go) | An empty reply without SOA allows a new lookup. For a combined A and AAAA query, the core can return a valid address immediately while refreshing an expired negative result for the other family. |
 | [VLESS](proxy/vless/outbound) and [REALITY](transport/internet/reality) | Cancellation interrupts retry delays. Failed handshakes release their sockets. |
-| [XHTTP](transport/internet/splithttp) | In `packet-up` mode, the core checks server responses and bounds concurrent uploads. Shutdown cancels pending requests. |
+| [XHTTP](transport/internet/splithttp) | In `packet-up` mode, the core checks server responses and bounds concurrent uploads. Shutdown cancels pending requests and wakes idle upload workers. |
 | [Hysteria2](transport/internet/hysteria) | When a QUIC session stops responding, new connections can use a replacement session while active streams finish. |
 | [gRPC](transport/internet/grpc) | Closing a tunnel cancels its stream. Closing the outbound releases its connection pool. |
 | [Timeouts](common/signal/timer.go) | A superseded timer can no longer interrupt an active connection after a timeout change. |
 
 ## Build the CLI
 
-Release 1.0.1 requires Git and [Go 1.27.5](go.mod). Check out the release and verify its dependencies.
+Release 1.1.1 requires Git and [Go 1.27.5](go.mod). Check out the release and verify its dependencies.
 
 ```sh
-git clone --branch v1.0.1 --depth 1 https://github.com/chami-vpn/chami-core.git
+git clone --branch v1.1.1 --depth 1 https://github.com/chami-vpn/chami-core.git
 cd chami-core
 go mod download
 go mod verify
@@ -99,15 +103,15 @@ Expect `Configuration OK.`. To check your own file, run `./chami-core run -test 
 
 ## Platforms and tests
 
-| Platform | Coverage for 1.0.1 |
+| Platform | Coverage for 1.1.1 |
 | --- | --- |
 | Linux and macOS | x86-64 and ARM64 builds. Selected tests with the Go race detector on both operating systems |
 | Windows | Cross-compilation for x86-64 and ARM64 |
-| Android and Android TV | Connection, server switching, recovery and split UDP routing on emulators. VLESS/REALITY, XHTTP and Hysteria2 on a physical Android phone over Wi-Fi |
+| Android and Android TV | Connection, server switching, recovery and split UDP routing on emulators. VLESS/REALITY, XHTTP and Hysteria2 on a physical Android phone over Wi-Fi and LTE |
 
-The core handles traffic the OS sends to it. A `direct` rule intentionally bypasses the proxy. On Android, some requests can still go directly to the network after the OS reports a VPN connection and before traffic enters the tunnel. A UDP request in flight during a server switch may need a retry.
+The core handles traffic the OS sends to it. A `direct` rule intentionally bypasses the proxy. On Android, some requests can still go directly to the network after the OS reports a VPN connection and before traffic enters the tunnel. TCP and UDP requests in flight during a server switch may need a retry.
 
-[CI runs](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Local tests](CONTRIBUTING.md#проверка) · [Release notes](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.1)
+[CI runs](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Local tests](CONTRIBUTING.md#проверка) · [Release notes](https://github.com/chami-vpn/chami-core/releases/tag/v1.1.1)
 
 ## Contributing
 

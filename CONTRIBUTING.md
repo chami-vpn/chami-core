@@ -21,16 +21,16 @@ go mod verify
 go test -mod=readonly -race -count=1 ./transport/internet/splithttp \
   ./transport/internet/grpc/... ./proxy/vless/outbound ./proxy/tun \
   ./proxy/hysteria ./transport/internet/hysteria ./transport/internet/reality \
-  ./transport/internet/tcp ./transport/internet/tls ./common/signal
+  ./transport/internet/raw ./transport/internet/tls ./common/signal
 ```
 
 ### Кэш DNS и совместимость профилей
 
-Эта выборка проверяет срок хранения отрицательных ответов, повторный поиск адреса и преобразование вложенных настроек.
+Эта выборка проверяет частичный сбой A/AAAA, срок хранения отрицательных ответов, повторный поиск адреса и преобразование вложенных настроек.
 
 ```sh
 go test -mod=readonly -race -count=1 \
-  -run '^Test(NegativeCache|ChaMiOutboundCompatibility|ChaMiInvalidNestedOutbound)' \
+  -run '^Test(PartialDNSFailure|NegativeCache|ChaMiOutboundCompatibility|ChaMiInvalidNestedOutbound)' \
   ./app/dns ./infra/conf
 ```
 

@@ -12,24 +12,28 @@
 
 **ChaMi Core** — форк [Xray-core](https://github.com/XTLS/Xray-core) для встраивания в приложения и запуска из командной строки. Ядро написано на Go. Основные изменения касаются раздельной маршрутизации UDP, кэширования DNS и восстановления связи после обрыва.
 
-[**Версия 1.0.1**](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.1) основана на [Xray-core `d0a99089`](https://github.com/XTLS/Xray-core/commit/d0a99089d135baefd4dc83d57244ca0b407e6d56). Релиз содержит исходный код. [Сравнить с 1.0.0 →](https://github.com/chami-vpn/chami-core/compare/v1.0.0...v1.0.1)
+[**Версия 1.1.1**](https://github.com/chami-vpn/chami-core/releases/tag/v1.1.1) основана на [Xray-core `88227214`](https://github.com/XTLS/Xray-core/commit/8822721443495f2e03a5eb468924d522b87d6b7d). Релиз содержит исходный код. [Сравнить с 1.0.1 →](https://github.com/chami-vpn/chami-core/compare/v1.0.1...v1.1.1)
+
+В **1.1.1** при остановке XHTTP завершаются и задачи, ожидающие данных для отправки. Если один из DNS-запросов A или AAAA завершается ошибкой, ядро сохраняет адреса из успешного ответа. Перед обновлением Go-интеграции проверьте [изменения API](CHANGELOG.md).
 
 ## Быстрый старт
 
 Если ваш проект уже импортирует Xray-core, откройте каталог главного модуля и выполните три команды.
 
 ```sh
-go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.0.1
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.1.1
 go mod tidy
 go list -m github.com/xtls/xray-core
 ```
 
-В выводе должна появиться строка с `=> github.com/chami-vpn/chami-core v1.0.1`. Путь импорта `github.com/xtls/xray-core` остаётся прежним.
+В выводе должна появиться строка с `=> github.com/chami-vpn/chami-core v1.1.1`. Путь импорта `github.com/xtls/xray-core` остаётся прежним.
 
 <details>
-<summary><strong>Переход с 1.0.0 и профили</strong></summary>
+<summary><strong>Переход с 1.0.1 · Go API и профили JSON</strong></summary>
 
-При прямом вызове [`splithttp.NewXmuxManager`](transport/internet/splithttp/mux.go) передавайте `&cfg` вместо значения `cfg`. Теперь функция принимает `*XmuxConfig`. Это изменение не требует правок JSON.
+В [таблице транспортов](core/transports.go) используются имена `raw` и `xhttp`. В JSON по-прежнему допустимы `tcp`, `raw`, `splithttp` и `xhttp`. Переименовывать их в профилях не нужно.
+
+Если вы напрямую импортируете `transport/internet/tcp`, замените путь на `transport/internet/raw`. Для собственных транспортов проверьте `NewDialer`, а для обработчиков — сигнатуры `proxy.Outbound.Process`, `core.NewInboundProxy` и `core.NewOutboundProxy`. [Подробнее об изменениях API](CHANGELOG.md).
 
 Ядро принимает плоские настройки Xray и [вложенные записи](infra/conf/nested_outbound_test.go) для одного сервера.
 
@@ -50,17 +54,17 @@ go list -m github.com/xtls/xray-core
 | [UDP в TUN](proxy/tun/udp_fullcone.go) | Ядро выбирает маршрут для каждого адресата. Если один сокет отправляет пакеты напрямую и через прокси, маршрут первого адресата не переходит ко второму. |
 | [DNS](app/dns/negative_cache_test.go) | Пустой ответ без SOA не мешает повторному поиску. При запросе A и AAAA ядро может сразу вернуть действующий адрес и в фоне обновить просроченный отрицательный ответ второго семейства. |
 | [VLESS](proxy/vless/outbound) и [REALITY](transport/internet/reality) | Отмена запроса прерывает ожидание между попытками. При ошибке установки защищённого соединения ядро закрывает сокет. |
-| [XHTTP](transport/internet/splithttp) | В режиме `packet-up` ядро проверяет ответы сервера и ограничивает число одновременных отправок. При остановке отменяет ожидающие запросы. |
+| [XHTTP](transport/internet/splithttp) | В режиме `packet-up` ядро проверяет ответы сервера и ограничивает число одновременных отправок. При остановке отменяет запросы и завершает ожидание данных для отправки. |
 | [Hysteria2](transport/internet/hysteria) | Если QUIC-сессия перестала отвечать, следующие соединения могут перейти на новую сессию. Активные потоки получают время на завершение. |
 | [gRPC](transport/internet/grpc) | Закрытие туннеля отменяет его поток. При остановке исходящего подключения ядро освобождает его пул соединений. |
 | [Тайм-ауты](common/signal/timer.go) | После смены тайм-аута старый таймер не прерывает действующее соединение. |
 
 ## Сборка
 
-Для версии 1.0.1 нужны Git и [Go 1.27.5](go.mod). Получите исходники стабильного выпуска и проверьте зависимости.
+Для версии 1.1.1 нужны Git и [Go 1.27.5](go.mod). Получите исходники стабильного выпуска и проверьте зависимости.
 
 ```sh
-git clone --branch v1.0.1 --depth 1 https://github.com/chami-vpn/chami-core.git
+git clone --branch v1.1.1 --depth 1 https://github.com/chami-vpn/chami-core.git
 cd chami-core
 go mod download
 go mod verify
@@ -99,15 +103,15 @@ printf '%s\n' '{"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"act
 
 ## Платформы и проверки
 
-| Платформа | Что проверено для 1.0.1 |
+| Платформа | Что проверено для 1.1.1 |
 | --- | --- |
 | Linux и macOS | Сборка для x86-64 и ARM64. Выбранные тесты с `-race` на обеих ОС |
 | Windows | Кросс-сборка для x86-64 и ARM64 |
-| Android и Android TV | На эмуляторах проверены подключение, смена сервера, восстановление и раздельные маршруты UDP. На физическом телефоне по Wi-Fi проверены VLESS/REALITY, XHTTP и Hysteria2 |
+| Android и Android TV | На эмуляторах проверены подключение, смена сервера, восстановление и раздельные маршруты UDP. На физическом телефоне по Wi-Fi и LTE проверены VLESS/REALITY, XHTTP и Hysteria2 |
 
-Ядро обрабатывает трафик, который передаёт ему система. Правило `direct` отправляет трафик напрямую. На Android до начала передачи через туннель возможны прямые запросы, даже если система уже сообщила о подключении. При смене сервера отдельный UDP-запрос может потребовать повтора.
+Ядро обрабатывает трафик, который передаёт ему система. Правило `direct` отправляет трафик напрямую. На Android до начала передачи через туннель возможны прямые запросы, даже если система уже сообщила о подключении. При смене сервера отдельные запросы TCP и UDP могут потребовать повтора.
 
-[Результаты CI](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Локальные тесты](CONTRIBUTING.md#проверка) · [Условия проверки релиза](https://github.com/chami-vpn/chami-core/releases/tag/v1.0.1)
+[Результаты CI](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Локальные тесты](CONTRIBUTING.md#проверка) · [Условия проверки релиза](https://github.com/chami-vpn/chami-core/releases/tag/v1.1.1)
 
 ## Участие в проекте
 
