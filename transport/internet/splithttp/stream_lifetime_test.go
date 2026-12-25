@@ -199,3 +199,24 @@ func TestDialerClosePendingDownload(t *testing.T) {
 		t.Fatal("request survived dialer shutdown")
 	}
 }
+
+type failingRoundTripper struct{ err error }
+
+func (f failingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, f.err
+}
+
+func TestOpenStreamReturnsUnderlyingDialError(t *testing.T) {
+	sentinel := errors.New("dial boom")
+	for range 50 {
+		client := &DefaultDialerClient{
+			ctx:             t.Context(),
+			transportConfig: &Config{},
+			client:          &http.Client{Transport: failingRoundTripper{err: sentinel}},
+		}
+		_, _, _, err := client.OpenStream(t.Context(), "https://example.invalid/x", "", nil, false)
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("expected sentinel dial error, got %v", err)
+		}
+	}
+}

@@ -37,7 +37,7 @@ func TestXHTTPFailedTLSClosesSocket(t *testing.T) {
 				SecuritySettings: &tls.Config{ServerName: "localhost", Fingerprint: "chrome", NextProtocol: []string{alpn}},
 			}
 			cache := testDialer(t, settings)
-			client := cache.createHTTPClient(xnet.DestinationFromAddr(l.Addr()), settings)
+			client := cache.createHTTPClient(xnet.DestinationFromAddr(l.Addr()), settings, nil)
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			if _, _, _, err := client.OpenStream(ctx, "https://localhost/", "", nil, false); err == nil || ctx.Err() != nil {

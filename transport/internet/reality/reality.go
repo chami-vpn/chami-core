@@ -28,11 +28,11 @@ import (
 	"github.com/xtls/reality"
 	"github.com/xtls/xray-core/common/crypto"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/common/version"
 	"github.com/xtls/xray-core/transport/internet/tls"
-	"golang.org/x/net/http2"
 )
 
 type Conn struct {
@@ -69,22 +69,14 @@ func Server(ctx context.Context, c net.Conn, config *reality.Config) (net.Conn, 
 
 type UConn struct {
 	*utls.UConn
-	Config              *Config
-	ServerName          string
-	AuthKey             []byte
-	Verified            bool
-	suppressCloseNotify atomic.Bool
-}
-
-func (c *UConn) SuppressCloseNotify() {
-	c.suppressCloseNotify.Store(true)
+	Config     *Config
+	ServerName string
+	AuthKey    []byte
+	Verified   bool
 }
 
 func (c *UConn) Close() error {
-	if c.suppressCloseNotify.Load() {
-		return c.NetConn().Close()
-	}
-	return c.UConn.Close()
+	return c.NetConn().Close()
 }
 
 func (c *UConn) HandshakeAddress() net.Address {
@@ -145,11 +137,12 @@ func clientHandshake(c net.Conn, config *Config, ctx context.Context, dest net.D
 		Config: config,
 	}
 	utlsConfig := &utls.Config{
-		VerifyPeerCertificate:  uConn.VerifyPeerCertificate,
-		ServerName:             config.ServerName,
-		InsecureSkipVerify:     true,
-		SessionTicketsDisabled: true,
-		KeyLogWriter:           KeyLogWriterFromConfig(config),
+		DynamicRecordSizingDisabled: true,
+		VerifyPeerCertificate:       uConn.VerifyPeerCertificate,
+		ServerName:                  config.ServerName,
+		InsecureSkipVerify:          true,
+		SessionTicketsDisabled:      true,
+		KeyLogWriter:                KeyLogWriterFromConfig(config),
 	}
 	if utlsConfig.ServerName == "" {
 		utlsConfig.ServerName = dest.Address.String()
@@ -198,7 +191,8 @@ func clientHandshake(c net.Conn, config *Config, ctx context.Context, dest net.D
 		aead.Seal(hello.SessionId[:0], hello.Random[20:], hello.SessionId[:16], hello.Raw)
 		copy(hello.Raw[39:], hello.SessionId)
 	}
-	if err := uConn.HandshakeContext(ctx); err != nil {
+	handshake := tls.UConn{UConn: uConn.UConn}
+	if err := handshake.HandshakeContext(ctx); err != nil {
 		return nil, err
 	}
 	return uConn, nil
@@ -221,6 +215,7 @@ func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destinati
 			client := &http.Client{
 				Timeout: 30 * time.Second,
 				Transport: &http2.Transport{
+					Browser: http2.Chromium,
 					DialTLSContext: func(ctx context.Context, network, addr string, cfg *gotls.Config) (net.Conn, error) {
 						if config.Show {
 							fmt.Printf("REALITY localAddr: %v\tDialTLSContext\n", localAddr)

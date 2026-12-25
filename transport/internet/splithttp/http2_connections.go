@@ -1,15 +1,18 @@
 package splithttp
 
 import (
-	"crypto/tls"
+	gotls "crypto/tls"
 	"io"
 	"net"
 	"sync"
+	"time"
+
+	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
 // CloseIdleConnections skips sockets with pending streams. Keep ownership
 // until the outbound shuts down, even if XMUX has already retired a client.
-// Use a separate lock because XMUX can close idle sockets under dialerCache.mu.
+// Use a separate lock because XMUX can close idle sockets under dialer.mu.
 type h2Connections struct {
 	mu     sync.Mutex
 	live   map[*h2Conn]struct{}
@@ -24,7 +27,26 @@ type h2Conn struct {
 }
 
 type tlsState interface {
-	ConnectionState() tls.ConnectionState
+	ConnectionState() gotls.ConnectionState
+}
+
+type trackedTLSConn struct {
+	*h2Conn
+	tls.Interface
+}
+
+func (c trackedTLSConn) Read(b []byte) (int, error)         { return c.h2Conn.Read(b) }
+func (c trackedTLSConn) Write(b []byte) (int, error)        { return c.h2Conn.Write(b) }
+func (c trackedTLSConn) Close() error                       { return c.h2Conn.Close() }
+func (c trackedTLSConn) LocalAddr() net.Addr                { return c.h2Conn.LocalAddr() }
+func (c trackedTLSConn) RemoteAddr() net.Addr               { return c.h2Conn.RemoteAddr() }
+func (c trackedTLSConn) SetDeadline(t time.Time) error      { return c.h2Conn.SetDeadline(t) }
+func (c trackedTLSConn) SetReadDeadline(t time.Time) error  { return c.h2Conn.SetReadDeadline(t) }
+func (c trackedTLSConn) SetWriteDeadline(t time.Time) error { return c.h2Conn.SetWriteDeadline(t) }
+
+type trackedTLSStateConn struct {
+	trackedTLSConn
+	tlsState
 }
 
 func (p *h2Connections) track(conn net.Conn) (net.Conn, error) {
@@ -40,14 +62,22 @@ func (p *h2Connections) track(conn net.Conn) (net.Conn, error) {
 	}
 	p.live[c] = struct{}{}
 	p.mu.Unlock()
-	// Preserve TLS information for the HTTP/2 transport.
-	if state, ok := conn.(tlsState); ok {
+	// Preserve TLS interface and ConnectionState for common/http2 ALPN negotiation.
+	iface, hasIface := conn.(tls.Interface)
+	state, hasState := conn.(tlsState)
+	switch {
+	case hasIface && hasState:
+		return trackedTLSStateConn{trackedTLSConn{c, iface}, state}, nil
+	case hasIface:
+		return trackedTLSConn{c, iface}, nil
+	case hasState:
 		return struct {
 			*h2Conn
 			tlsState
 		}{c, state}, nil
+	default:
+		return c, nil
 	}
-	return c, nil
 }
 
 func (c *h2Conn) Close() error {
