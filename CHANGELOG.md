@@ -1,5 +1,50 @@
 # История версий ChaMi Core
 
+## [1.2.0](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.0) · 26 декабря 2026
+
+**ChaMi Core 1.2.0** обновляет базу до [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee847683e88463e6ff257df8eb8f90f452)), переводит XHTTP/2, DoH и REALITY на внутренний стек `common/http2` с имитацией Chromium и устраняет гонку возврата ошибки при отмене `OpenStream` в XHTTP.
+
+[Все изменения с 1.1.1](https://github.com/chami-vpn/chami-core/compare/v1.1.1...v1.2.0) · [Инструкция по сборке](https://github.com/chami-vpn/chami-core/blob/v1.2.0/README.md) · [English](https://github.com/chami-vpn/chami-core/blob/v1.2.0/README.en.md)
+
+### Что изменилось в форке
+
+- **XHTTP и `common/http2`.** Патчи ChaMi для `splithttp` адаптированы под `common/http2`, `ALPNTransport` и `h2Params`. Отслеживание сокетов (`h2Connections`) сохраняет `ConnectionState()` для согласования ALPN. В `OpenStream` исправлена гонка `select` между возвратом реальной ошибки dial и отменой `reqCtx`, а также добавлен страхующий сигнал завершения на случай транспорта без `GotConn`. Закрытие сокета после неудачного рукопожатия uTLS перешло на штатную реализацию Xray с 10-секундным тайм-аутом.
+- **XTLS Vision.** Синхронизация общего состояния TLS (`TrafficState`) объединена с новым механизмом Xray для отслеживания границ TLS-записей через несколько операций записи (`tlsRecordEnd`).
+- **REALITY, DNS, gRPC, Hysteria2, KCP и TUN.** Сохранены все исправления ChaMi: выбор маршрута UDP в TUN для каждого адресата, кэш DNS с сохранением валидного семейства при частичном сбое A/AAAA, закрытие сокетов при ошибках, управление пулом gRPC, переключение зависших QUIC-сессий Hysteria2, синхронизация чтения и тайм-аутов KCP и совместимость вложенных профилей JSON.
+- **Зависимости и проверки.** Сохранены Go 1.27.5 и обновление `github.com/pion/dtls/v3` до `v3.1.14`. В [CONTRIBUTING.md](CONTRIBUTING.md) команда локальной проверки дополнена пакетом `common/http2`.
+
+### Ключевые изменения из Xray-core v26.12.22
+
+| Изменение | Что это даёт |
+| --- | --- |
+| [`common/http2` и `h2Params`](https://github.com/XTLS/Xray-core/pull/7613), [имитация Chromium](https://github.com/XTLS/Xray-core/pull/7674) | Снижен расход памяти для XHTTP/2, добавлены `h2Params` и согласование ALPN, включён профиль HTTP/2 как у Chromium по умолчанию для XHTTP, DoH и REALITY. |
+| [XTLS Vision](https://github.com/XTLS/Xray-core/pull/7452) | Корректное отслеживание границ TLS-записей, разбитых между несколькими буферами записи. |
+| [FinalMask TURN](https://github.com/XTLS/Xray-core/pull/7532) | Добавлена поддержка UDP-маскировки через TURN. |
+| [uTLS и REALITY](https://github.com/XTLS/Xray-core/pull/7661) | Отключён `DynamicRecordSizing`, применён 30-секундный тайм-аут рукопожатия и постоянное подавление `CloseNotify`. |
+| [TUN](https://github.com/XTLS/Xray-core/pull/7528), [multicast/broadcast](https://github.com/XTLS/Xray-core/pull/7618) | Добавлен хук допуска потоков `FlowAdmission`, отбрасываются пакеты к multicast и `255.255.255.255`. |
+| [mKCP](https://github.com/XTLS/Xray-core/pull/7727), [Shadowsocks](https://github.com/XTLS/Xray-core/pull/7600), [MASQUE](https://github.com/XTLS/Xray-core/pull/7705), [XDNS](https://github.com/XTLS/Xray-core/pull/7717) | Исправлены паники на пустых сегментах KCP и крупных UDP-пакетах Shadowsocks, добавлены повторы при временных ошибках MASQUE, закрытие HTTP/2 и учёт deadline в XDNS ([#7665](https://github.com/XTLS/Xray-core/pull/7665)), буфер UDP inbound увеличен до 64 КиБ ([#7676](https://github.com/XTLS/Xray-core/pull/7676)), а 0-RTT в VLESS Encryption проверяет срок тикета по системным часам ([#7692](https://github.com/XTLS/Xray-core/pull/7692)). |
+
+### Переход с 1.1.1
+
+**Профили JSON.** Полная обратная совместимость с 1.1.1: сохранены `tcp`/`raw`, `splithttp`/`xhttp` и вложенные настройки одного сервера (`vnext`/`servers`), а для XHTTP стали доступны параметры `h2Params`.
+
+**Интеграции на Go.** Путь модуля (`github.com/xtls/xray-core`) и версия Go 1.27.5 сохранены. Если вы используете внутренние пакеты напрямую:
+
+- XHTTP/2, DoH и REALITY перешли с `golang.org/x/net/http2` на внутренний пакет `github.com/xtls/xray-core/common/http2`.
+- У `reality.UConn` удалён метод `SuppressCloseNotify` — `Close()` всегда закрывает базовое соединение без отправки `CloseNotify`.
+
+### Проверки и ограничения
+
+| Проверка | Результат |
+| --- | --- |
+| Пакеты с детектором гонок Go (`-race`) | 25 из 25 пакетов (`splithttp` ×3, `common/http2`, `app/router`, `app/dns`, `proxy/tun`, `kcp`, `hysteria`, `reality`, `tls` и др.), 0 гонок |
+| Сквозные сценарии с дочерними процессами (`GORACE=halt_on_error=1`, `-count=2`) | `TestVlessXtlsVision`, `TestVlessXtlsVisionReality`, `TestShadowsocksAES128GCMUDP` — пройдено, 0 гонок |
+| Юнит-тесты по всему репозиторию | Все пакеты `common`, `core`, `infra`, `proxy`, `transport`, `app`, `main` пройдены (кроме тестов, требующих внешние `resources/geo*.dat` или живой IPv6 DNS) |
+| Кросс-сборка CLI (`CGO_ENABLED=0`) | Windows, macOS, Linux (`amd64` / `arm64`) и `android/arm64` (`-checklinkname=0`) — успешно |
+| Совместимость с Android-клиентом | Сборка и `go test -race` обёртки `libv2ray`, проверка 57 реальных конфигураций через `xray run -test` — 57 из 57 |
+
+В `go vet ./...` сохраняются четыре штатных замечания исходного Xray (`proxy/vmess/encoding`, `common/lua`, `app/router/command`); в изменённых файлах ChaMi замечаний нет.
+
 ## [1.1.1](https://github.com/chami-vpn/chami-core/releases/tag/v1.1.1) · 18 декабря 2026
 
 **ChaMi Core 1.1.1** завершает простаивающие задачи XHTTP при остановке транспорта и сохраняет доступные IP-адреса при частичном сбое DNS. В основе выпуска — [Xray-core `88227214`](https://github.com/XTLS/Xray-core/commit/8822721443495f2e03a5eb468924d522b87d6b7d).

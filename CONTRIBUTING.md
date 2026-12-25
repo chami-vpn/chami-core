@@ -21,7 +21,7 @@ go mod verify
 go test -mod=readonly -race -count=1 ./transport/internet/splithttp \
   ./transport/internet/grpc/... ./proxy/vless/outbound ./proxy/tun \
   ./proxy/hysteria ./transport/internet/hysteria ./transport/internet/reality \
-  ./transport/internet/raw ./transport/internet/tls ./common/signal
+  ./transport/internet/raw ./transport/internet/tls ./common/signal ./common/http2
 ```
 
 ### Кэш DNS и совместимость профилей
