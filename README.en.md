@@ -12,21 +12,21 @@
 
 **ChaMi Core** is a cross-platform Go networking engine forked from [Xray-core](https://github.com/XTLS/Xray-core). Embed it in an application or build the standalone CLI. The fork focuses on per-destination UDP routing, DNS caching and connection recovery.
 
-[**Release 1.2.0**](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.0) includes source code based on [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee847683e88463e6ff257df8eb8f90f452)). [Compare with 1.1.1 →](https://github.com/chami-vpn/chami-core/compare/v1.1.1...v1.2.0)
+[**Release 1.2.1**](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.1) includes source code based on [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee847683e88463e6ff257df8eb8f90f452)). [Compare with 1.2.0 →](https://github.com/chami-vpn/chami-core/compare/v1.2.0...v1.2.1)
 
-**1.2.0** rebases on Xray-core 26.12.22 with the internal `common/http2` stack (Chromium imitation, `h2Params`, ALPN negotiation), TURN finalmask, cross-write TLS record tracking in XTLS Vision, and a deterministic dial-error fix in XHTTP `OpenStream`. If you maintain a Go integration, review the [API changes](CHANGELOG.md) before upgrading.
+**1.2.1** restores cancellation socket/stream closure, fixes request buffer leaks, and serializes cache publication in TCP and QUIC DNS resolvers. See the [changelog](CHANGELOG.md) for details.
 
 ## Quick start
 
 If your Go project already imports Xray-core, run these commands in the main module directory.
 
 ```sh
-go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.2.0
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.2.1
 go mod tidy
 go list -m github.com/xtls/xray-core
 ```
 
-Look for `=> github.com/chami-vpn/chami-core v1.2.0` in the output. Keep the original `github.com/xtls/xray-core` import path.
+Look for `=> github.com/chami-vpn/chami-core v1.2.1` in the output. Keep the original `github.com/xtls/xray-core` import path.
 
 <details>
 <summary><strong>Upgrading from 1.1.1 · Go API and JSON profiles</strong></summary>
@@ -59,10 +59,10 @@ Use separate outbounds for multiple servers. Standard Xray validation applies af
 
 ## Build the CLI
 
-Release 1.2.0 requires Git and [Go 1.27.5](go.mod). Check out the release and verify its dependencies.
+Release 1.2.1 requires Git and [Go 1.27.5](go.mod). Check out the release and verify its dependencies.
 
 ```sh
-git clone --branch v1.2.0 --depth 1 https://github.com/chami-vpn/chami-core.git
+git clone --branch v1.2.1 --depth 1 https://github.com/chami-vpn/chami-core.git
 cd chami-core
 go mod download
 go mod verify
@@ -101,7 +101,7 @@ Expect `Configuration OK.`. To check your own file, run `./chami-core run -test 
 
 ## Platforms and tests
 
-| Platform | Coverage for 1.2.0 |
+| Platform | Coverage for 1.2.1 |
 | --- | --- |
 | Linux and macOS | x86-64 and ARM64 builds. Package and end-to-end tests with the Go race detector (including `common/http2`, `splithttp`, Vision and Shadowsocks UDP) |
 | Windows | Cross-compilation for x86-64 and ARM64 |
@@ -109,7 +109,7 @@ Expect `Configuration OK.`. To check your own file, run `./chami-core run -test 
 
 The core handles traffic the OS sends to it. A `direct` rule intentionally bypasses the proxy. On Android, some requests can still go directly to the network after the OS reports a VPN connection and before traffic enters the tunnel. TCP and UDP requests in flight during a server switch may need a retry.
 
-[CI runs](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Local tests](CONTRIBUTING.md#проверка) · [Release notes](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.0)
+[CI runs](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Local tests](CONTRIBUTING.md#проверка) · [Release notes](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.1)
 
 ## Contributing
 

@@ -12,21 +12,21 @@
 
 **ChaMi Core** — форк [Xray-core](https://github.com/XTLS/Xray-core) для встраивания в приложения и запуска из командной строки. Ядро написано на Go. Основные изменения касаются раздельной маршрутизации UDP, кэширования DNS и восстановления связи после обрыва.
 
-[**Версия 1.2.0**](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.0) основана на [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee847683e88463e6ff257df8eb8f90f452)). Релиз содержит исходный код. [Сравнить с 1.1.1 →](https://github.com/chami-vpn/chami-core/compare/v1.1.1...v1.2.0)
+[**Версия 1.2.1**](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.1) основана на [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee847683e88463e6ff257df8eb8f90f452)). Релиз содержит исходный код. [Сравнить с 1.2.0 →](https://github.com/chami-vpn/chami-core/compare/v1.2.0...v1.2.1)
 
-В **1.2.0** ядро обновлено до Xray-core 26.12.22 с новым стеком `common/http2` (имитация Chromium, `h2Params`, согласование ALPN), маскировкой TURN, улучшенным XTLS Vision и исправлением гонки ошибок в XHTTP `OpenStream`. Перед обновлением Go-интеграции проверьте [изменения API](CHANGELOG.md).
+В **1.2.1** исправлены отмена подвисших запросов и освобождение буферов в DNS-клиентах поверх TCP и QUIC, а также сериализация публикации кэша после отмены последнего ожидающего. Подробнее в [истории версий](CHANGELOG.md).
 
 ## Быстрый старт
 
 Если ваш проект уже импортирует Xray-core, откройте каталог главного модуля и выполните три команды.
 
 ```sh
-go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.2.0
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.2.1
 go mod tidy
 go list -m github.com/xtls/xray-core
 ```
 
-В выводе должна появиться строка с `=> github.com/chami-vpn/chami-core v1.2.0`. Путь импорта `github.com/xtls/xray-core` остаётся прежним.
+В выводе должна появиться строка с `=> github.com/chami-vpn/chami-core v1.2.1`. Путь импорта `github.com/xtls/xray-core` остаётся прежним.
 
 <details>
 <summary><strong>Переход с 1.1.1 · Go API и профили JSON</strong></summary>
@@ -59,10 +59,10 @@ go list -m github.com/xtls/xray-core
 
 ## Сборка
 
-Для версии 1.2.0 нужны Git и [Go 1.27.5](go.mod). Получите исходники стабильного выпуска и проверьте зависимости.
+Для версии 1.2.1 нужны Git и [Go 1.27.5](go.mod). Получите исходники стабильного выпуска и проверьте зависимости.
 
 ```sh
-git clone --branch v1.2.0 --depth 1 https://github.com/chami-vpn/chami-core.git
+git clone --branch v1.2.1 --depth 1 https://github.com/chami-vpn/chami-core.git
 cd chami-core
 go mod download
 go mod verify
@@ -101,7 +101,7 @@ printf '%s\n' '{"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"act
 
 ## Платформы и проверки
 
-| Платформа | Что проверено для 1.2.0 |
+| Платформа | Что проверено для 1.2.1 |
 | --- | --- |
 | Linux и macOS | Сборка для x86-64 и ARM64. Пакетные и сквозные тесты с `-race` (включая `common/http2`, `splithttp`, Vision и Shadowsocks UDP) |
 | Windows | Кросс-сборка для x86-64 и ARM64 |
@@ -109,7 +109,7 @@ printf '%s\n' '{"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"act
 
 Ядро обрабатывает трафик, который передаёт ему система. Правило `direct` отправляет трафик напрямую. На Android до начала передачи через туннель возможны прямые запросы, даже если система уже сообщила о подключении. При смене сервера отдельные запросы TCP и UDP могут потребовать повтора.
 
-[Результаты CI](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Локальные тесты](CONTRIBUTING.md#проверка) · [Условия проверки релиза](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.0)
+[Результаты CI](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Локальные тесты](CONTRIBUTING.md#проверка) · [Условия проверки релиза](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.1)
 
 ## Участие в проекте
 

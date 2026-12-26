@@ -1,5 +1,16 @@
 # История версий ChaMi Core
 
+## [1.2.1](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.1) · 26 декабря 2026
+
+**ChaMi Core 1.2.1** — сервисный выпуск поверх 1.2.0 (Xray-core `v26.12.22`) с исправлениями отмены запросов и утечек буферов в DNS-клиентах поверх TCP и QUIC.
+
+[Все изменения с 1.2.0](https://github.com/chami-vpn/chami-core/compare/v1.2.0...v1.2.1) · [Инструкция по сборке](https://github.com/chami-vpn/chami-core/blob/v1.2.1/README.md) · [English](https://github.com/chami-vpn/chami-core/blob/v1.2.1/README.en.md)
+
+### Что изменилось
+
+- **DNS поверх TCP (`nameserver_tcp.go`).** Восстановлено немедленное закрытие сокета при отмене контекста последнего ожидающего (`context.AfterFunc`), добавлено гарантированное освобождение буферов через `defer Release()` на всех ветках ошибок и сериализована запись ответа в кэш под `cache.queryMu` с проверкой `dnsCtx.Err() == nil`. Восстановлен регрессионный тест `TestTCPLastWaiterClosesSocket`.
+- **DNS поверх QUIC (`nameserver_quic.go`).** Устранена утечка `dnsReqBuf` (ранее `Release()` не вызывался вообще) и `b` на путях ошибок, добавлена отмена потока (`CancelRead`/`CancelWrite`) при отмене `dnsCtx` и сериализована публикация ответа в кэш под `cache.queryMu`.
+
 ## [1.2.0](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.0) · 26 декабря 2026
 
 **ChaMi Core 1.2.0** обновляет базу до [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee847683e88463e6ff257df8eb8f90f452)), переводит XHTTP/2, DoH и REALITY на внутренний стек `common/http2` с имитацией Chromium и устраняет гонку возврата ошибки при отмене `OpenStream` в XHTTP.

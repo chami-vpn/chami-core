@@ -126,7 +126,10 @@ func (s *QUICNameServer) sendQuery(ctx context.Context, failures queryErrors, fq
 				return
 			}
 
+			defer b.Release()
+
 			dnsReqBuf := buf.New()
+			defer dnsReqBuf.Release()
 			err = binary.Write(dnsReqBuf, binary.BigEndian, uint16(b.Len()))
 			if err != nil {
 				errors.LogErrorInner(ctx, err, "binary write failed")
@@ -139,7 +142,6 @@ func (s *QUICNameServer) sendQuery(ctx context.Context, failures queryErrors, fq
 				failures.report(r, err)
 				return
 			}
-			b.Release()
 
 			conn, err := s.openStream(dnsCtx)
 			if err != nil {
@@ -147,6 +149,16 @@ func (s *QUICNameServer) sendQuery(ctx context.Context, failures queryErrors, fq
 				failures.report(r, err)
 				return
 			}
+			stopClose := context.AfterFunc(dnsCtx, func() {
+				conn.CancelRead(0)
+				conn.CancelWrite(0)
+			})
+			defer func() {
+				if stopClose() {
+					conn.CancelRead(0)
+					_ = conn.Close()
+				}
+			}()
 
 			_, err = conn.Write(dnsReqBuf.Bytes())
 			if err != nil {
@@ -186,7 +198,12 @@ func (s *QUICNameServer) sendQuery(ctx context.Context, failures queryErrors, fq
 				failures.report(r, err)
 				return
 			}
-			s.cacheController.updateRecord(r, rec)
+			cache := s.cacheController
+			cache.queryMu.Lock()
+			defer cache.queryMu.Unlock()
+			if dnsCtx.Err() == nil {
+				cache.updateRecord(r, rec)
+			}
 		}(req)
 	}
 }
