@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 
@@ -45,6 +46,8 @@ type Handler struct {
 	uplinkCounter        stats.Counter
 	downlinkCounter      stats.Counter
 	flowAdmission        atomic.Pointer[FlowAdmission]
+	controllerMu         sync.Mutex
+	ifaceUpdater         *InterfaceUpdater
 	unregisterController func()
 }
 
@@ -114,12 +117,14 @@ func (t *Handler) Start() error {
 		return err
 	}
 
+	var ifaceUpdater *InterfaceUpdater
 	var unregisterController func()
 	cleanupController := func() {
 		if unregisterController != nil {
 			unregisterController()
 			unregisterController = nil
 		}
+		clearUpdater(ifaceUpdater)
 	}
 
 	if t.config.AutoOutboundsInterface != "" {
@@ -131,8 +136,8 @@ func (t *Handler) Start() error {
 		if t.config.AutoOutboundsInterface == "auto" {
 			t.config.AutoOutboundsInterface = ""
 		}
-		ifaceUpdater := &InterfaceUpdater{tunIndex: tunIndex, fixedName: t.config.AutoOutboundsInterface}
-		updater = ifaceUpdater
+		ifaceUpdater = &InterfaceUpdater{tunIndex: tunIndex, fixedName: t.config.AutoOutboundsInterface}
+		setUpdater(ifaceUpdater)
 		ifaceUpdater.Update()
 		unregisterController, _ = internet.RegisterDialerControllerWithCleanup(func(network, address string, c syscall.RawConn) error {
 			iface := ifaceUpdater.Get()
@@ -202,7 +207,10 @@ func (t *Handler) Start() error {
 		}
 	}
 
+	t.controllerMu.Lock()
+	t.ifaceUpdater = ifaceUpdater
 	t.unregisterController = unregisterController
+	t.controllerMu.Unlock()
 	t.stack = tunStack
 	t.tun = tunInterface
 
@@ -272,16 +280,23 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 
 // Close implements common.Closable.
 func (t *Handler) Close() error {
-	// cancel first so every dispatch in flight unwinds, then close the stack (resets TCP, ends UDP flows)
-	// and the tun
-	if t.unregisterController != nil {
-		t.unregisterController()
-		t.unregisterController = nil
-	}
+	// Cancel first so in-flight dispatches unwind, then close stack and TUN while
+	// outbound controllers are still active (avoiding routing loops during teardown).
 	if t.cancel != nil {
 		t.cancel()
 	}
-	return errors.Combine(common.CloseIfExists(t.stack), common.CloseIfExists(t.tun))
+	err := errors.Combine(common.CloseIfExists(t.stack), common.CloseIfExists(t.tun))
+	t.controllerMu.Lock()
+	unregister := t.unregisterController
+	t.unregisterController = nil
+	u := t.ifaceUpdater
+	t.ifaceUpdater = nil
+	t.controllerMu.Unlock()
+	if unregister != nil {
+		unregister()
+	}
+	clearUpdater(u)
+	return err
 }
 
 // Network implements proxy.Inbound

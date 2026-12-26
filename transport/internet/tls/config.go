@@ -206,7 +206,9 @@ func (c *Config) getCustomCA(stop <-chan struct{}) ([]*atomic.Pointer[Certificat
 			certs = append(certs, slot)
 			if setupOcspTicker(entry, stop, func(current *Certificate, reloaded bool) {
 				if reloaded {
-					slot.Store(current)
+					if _, err := cert.ParseCertificate(current.Certificate, current.Key); err == nil {
+						slot.Store(current)
+					}
 				}
 			}) {
 				started = true

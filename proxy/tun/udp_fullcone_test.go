@@ -209,11 +209,67 @@ func TestTUNSingleFlowCannotStarveAndEvictsLRU(t *testing.T) {
 		<-spawnedCh
 	}
 
-	// When the global byte budget is completely saturated, a packet to a brand-new
-	// flow must not spawn a phantom connection.
+	// When the global byte budget is completely saturated by stalled flows below
+	// maxUDPFlowsPerSource/maxUDPFlows, a new DNS flow must evict a byte-holding
+	// LRU flow and succeed rather than starving.
+	u2 := newUdpConnectionHandler(func(_ net.Conn, _ net.Destination) {}, nil)
+	u2.routeByDestination = true
+	defer u2.close()
+	stalledSrc := net.UDPDestination(net.LocalHostIP, 23000)
+	// 16 flows * 64 packets * 8192 bytes == 8 MiB (maxQueuedUDPBytes)
+	for f := range 16 {
+		dst := net.UDPDestination(net.LocalHostIP, net.Port(32000+f))
+		for range maxUDPQueuePerFlow {
+			u2.HandlePacket(stalledSrc, dst, buf.New())
+		}
+	}
+	if got := u2.queuedBytes.Load(); got != maxQueuedUDPBytes {
+		t.Fatalf("expected full byte budget %d, got %d", maxQueuedUDPBytes, got)
+	}
+	// Also add a drained 0-byte healthy flow (not eligible for byte-budget eviction).
+	healthySrc := net.UDPDestination(net.LocalHostIP, 23001)
+	healthyDst := net.UDPDestination(net.LocalHostIP, 443)
+	// Temporarily release one packet via pop after inserting? Insert a new flow first:
+	dnsSrc := net.UDPDestination(net.LocalHostIP, 23002)
+	dnsDst := net.UDPDestination(net.LocalHostIP, 53)
+	u2.HandlePacket(dnsSrc, dnsDst, buf.New())
+	if u2.udpConns[u2.flowKey(dnsSrc, dnsDst)] == nil {
+		t.Fatal("DNS flow starved when byte budget saturated below flow limits")
+	}
+	if u2.udpConns[u2.flowKey(stalledSrc, net.UDPDestination(net.LocalHostIP, 32000))] != nil {
+		t.Fatal("oldest byte-holding stalled flow was not evicted")
+	}
+	// Verify a 0-byte drained flow is NOT killed when byte-budget eviction runs.
+	u2.HandlePacket(healthySrc, healthyDst, buf.New())
+	healthyConn := u2.udpConns[u2.flowKey(healthySrc, healthyDst)]
+	if b, ok := healthyConn.queue.pop(); !ok {
+		t.Fatal("expected packet in healthy flow")
+	} else {
+		b.Release()
+	}
+	healthyConn.lastActive.Store(0) // oldest timestamp, but 0 queued bytes
+	// Re-fill byte budget on stalledSrc flows.
+	for f := 1; f < 17; f++ {
+		dst := net.UDPDestination(net.LocalHostIP, net.Port(32000+f))
+		for range maxUDPQueuePerFlow {
+			u2.HandlePacket(stalledSrc, dst, buf.New())
+		}
+	}
+	dnsDst2 := net.UDPDestination(net.LocalHostIP, 5353)
+	u2.HandlePacket(dnsSrc, dnsDst2, buf.New())
+	if u2.udpConns[u2.flowKey(dnsSrc, dnsDst2)] == nil {
+		t.Fatal("second DNS flow starved when byte budget saturated")
+	}
+	if u2.udpConns[u2.flowKey(healthySrc, healthyDst)] == nil {
+		t.Fatal("byte-budget eviction killed a healthy 0-byte drained flow")
+	}
+
+	// If queuedBytes is saturated with zero evictable flows, a new flow must not spawn a phantom handler.
+	for _, c := range u.udpConns {
+		c.queue.discard()
+	}
 	u.queuedBytes.Store(maxQueuedUDPBytes)
 	beforeFlows := len(u.udpConns)
-	dnsDst := net.UDPDestination(net.LocalHostIP, 53)
 	u.HandlePacket(net.UDPDestination(net.LocalHostIP, 22000), dnsDst, buf.New())
 	if len(u.udpConns) != beforeFlows {
 		t.Fatalf("saturated byte budget inserted phantom flow: flows %d->%d", beforeFlows, len(u.udpConns))

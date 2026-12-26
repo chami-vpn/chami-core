@@ -200,8 +200,8 @@ func (t *FreeBSDTun) monitorRouteChanges() {
 			}
 			return
 		}
-		if updater != nil {
-			updater.Update()
+		if u := currentUpdater(); u != nil {
+			u.Update()
 		}
 		if err := t.syncEscapeFib(); err != nil {
 			xerrors.LogInfoInner(context.Background(), err, "[tun] failed to refresh escape routes")
@@ -946,9 +946,11 @@ func checkEscapeFib() error {
 // route flap.
 func (t *FreeBSDTun) syncEscapeFib() error {
 	var onlyIndex int
-	if t.options.AutoOutboundsInterface != "" && updater != nil {
-		if iface := updater.Get(); iface != nil {
-			onlyIndex = iface.Index
+	if t.options.AutoOutboundsInterface != "" {
+		if u := currentUpdater(); u != nil {
+			if iface := u.Get(); iface != nil {
+				onlyIndex = iface.Index
+			}
 		}
 	}
 	physical, err := physicalDefaultRoutes(t.tunIndex, onlyIndex)

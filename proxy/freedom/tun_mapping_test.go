@@ -1,9 +1,9 @@
-//go:build unix
-
 package freedom
 
 import (
+	"errors"
 	"net"
+	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -34,7 +34,7 @@ func TestTUNSharedMapping(t *testing.T) {
 	open := func(in session.Inbound, rule *byte, dest *net.UDPConn) (*xnet.PacketConnWrapper, func()) {
 		p := &xnet.PacketConnWrapper{PacketConn: listen(1), Dest: dest.LocalAddr()}
 		out := session.Outbound{Target: xnet.DestinationFromAddr(dest.LocalAddr()), FixedUDPRoute: rule}
-		release := pool.join(p, &in, &out)
+		release := pool.join(p, &in, &out, internet.DialerInterfaceGeneration())
 		if release == nil {
 			t.Fatal("could not join UDP mapping")
 		}
@@ -100,7 +100,7 @@ func TestTUNSharedMappingDemuxAndInterfaceGen(t *testing.T) {
 	open := func(dest *net.UDPConn) (*xnet.PacketConnWrapper, func()) {
 		p := &xnet.PacketConnWrapper{PacketConn: listen(), Dest: dest.LocalAddr()}
 		out := session.Outbound{Target: xnet.DestinationFromAddr(dest.LocalAddr()), FixedUDPRoute: rule}
-		release := pool.join(p, &in, &out)
+		release := pool.join(p, &in, &out, internet.DialerInterfaceGeneration())
 		if release == nil {
 			t.Fatal("could not join UDP mapping")
 		}
@@ -140,5 +140,69 @@ func TestTUNSharedMappingDemuxAndInterfaceGen(t *testing.T) {
 	defer closeC()
 	if flowC.LocalAddr().String() == flowB.LocalAddr().String() {
 		t.Fatal("interface change reused stale UDP mapping")
+	}
+
+	// Pre-dial interface generation mismatch must decline sharing instead of poisoning the new generation.
+	staleGen := internet.DialerInterfaceGeneration()
+	internet.BumpDialerInterfaceGeneration()
+	p := &xnet.PacketConnWrapper{PacketConn: listen(), Dest: peerB.LocalAddr()}
+	out := session.Outbound{Target: xnet.DestinationFromAddr(peerB.LocalAddr()), FixedUDPRoute: rule}
+	if rel := pool.join(p, &in, &out, staleGen); rel != nil {
+		rel()
+		t.Fatal("joined mapping despite interface change during dial")
+	}
+	_ = p.Close()
+}
+
+func TestTUNSharedMappingEvictsDeadEntryAndEpochDeadline(t *testing.T) {
+	listen := func() *net.UDPConn {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	var pool udpMappings
+	in := session.Inbound{Source: xnet.UDPDestination(xnet.LocalHostIP, 4200), TUNScope: new(byte)}
+	rule := new(byte)
+	peer := listen()
+	sock1 := listen()
+	p1 := &xnet.PacketConnWrapper{PacketConn: sock1, Dest: peer.LocalAddr()}
+	out := session.Outbound{Target: xnet.DestinationFromAddr(peer.LocalAddr()), FixedUDPRoute: rule}
+	rel1 := pool.join(p1, &in, &out, internet.DialerInterfaceGeneration())
+	if rel1 == nil {
+		t.Fatal("could not join mapping")
+	}
+	defer func() { _ = p1.Close(); rel1() }()
+
+	// time.Unix(0, 0) is an expired deadline, not cleared.
+	if err := p1.SetReadDeadline(time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	var b [8]byte
+	if _, _, err := p1.ReadFrom(b[:]); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("expected deadline exceeded for time.Unix(0, 0), got %v", err)
+	}
+	_ = p1.SetReadDeadline(time.Time{})
+
+	// Force fatal read error on the underlying socket while flow 1 is still attached.
+	_ = sock1.Close()
+	if _, _, err := p1.ReadFrom(b[:]); err == nil {
+		t.Fatal("expected read error after underlying socket closed")
+	}
+
+	// A new flow for the same key must NOT reuse the dead entry.
+	p2 := &xnet.PacketConnWrapper{PacketConn: listen(), Dest: peer.LocalAddr()}
+	rel2 := pool.join(p2, &in, &out, internet.DialerInterfaceGeneration())
+	if rel2 == nil {
+		t.Fatal("could not join fresh mapping")
+	}
+	defer func() { _ = p2.Close(); rel2() }()
+	if p2.LocalAddr().String() == p1.LocalAddr().String() {
+		t.Fatal("reused dead poisoned mapping entry")
+	}
+	if _, err := p2.Write([]byte("ok")); err != nil {
+		t.Fatalf("fresh mapping write failed: %v", err)
 	}
 }

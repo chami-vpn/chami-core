@@ -41,14 +41,27 @@ func DialerInterfaceGeneration() uint64 {
 	return dialerInterfaceGen.Load()
 }
 
-func snapshotControllers() []func(network, address string, c syscall.RawConn) error {
+// HasControllers reports whether any dialer controllers are currently registered.
+func HasControllers() bool {
 	ControllersLock.Lock()
 	defer ControllersLock.Unlock()
-	if len(Controllers) == 0 {
+	return len(Controllers) > 0 || len(registeredControllers) > 0
+}
+
+// SnapshotControllers returns a race-free snapshot of both directly-added
+// Controllers and cleanup-managed controllers.
+func SnapshotControllers() []func(network, address string, c syscall.RawConn) error {
+	ControllersLock.Lock()
+	defer ControllersLock.Unlock()
+	total := len(Controllers) + len(registeredControllers)
+	if total == 0 {
 		return nil
 	}
-	cp := make([]func(network, address string, c syscall.RawConn) error, len(Controllers))
-	copy(cp, Controllers)
+	cp := make([]func(network, address string, c syscall.RawConn) error, 0, total)
+	cp = append(cp, Controllers...)
+	for _, rc := range registeredControllers {
+		cp = append(cp, rc.fn)
+	}
 	return cp
 }
 
@@ -102,7 +115,7 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
 			}
 		}
 		var lc net.ListenConfig
-		ctls := snapshotControllers()
+		ctls := SnapshotControllers()
 		if sockopt != nil || len(ctls) > 0 {
 			lc.Control = func(network, _ string, c syscall.RawConn) error {
 				// ListenPacket supplies a local address; dialer controllers need the destination.
@@ -180,7 +193,7 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
 		KeepAliveConfig: keepAliveConfig,
 	}
 
-	ctls := snapshotControllers()
+	ctls := SnapshotControllers()
 	if sockopt != nil || len(ctls) > 0 {
 		if sockopt != nil && sockopt.TcpMptcp {
 			dialer.SetMultipathTCP(true)
@@ -272,12 +285,25 @@ func UseAlternativeSystemDialer(dialer SystemDialer) {
 //
 // xray:api:beta
 func RegisterDialerController(ctl func(network, address string, c syscall.RawConn) error) error {
-	_, err := RegisterDialerControllerWithCleanup(ctl)
-	return err
+	if ctl == nil {
+		return errors.New("nil listener controller")
+	}
+
+	ControllersLock.Lock()
+	Controllers = append(Controllers, ctl)
+	ControllersLock.Unlock()
+
+	_, ok := effectiveSystemDialer.(*DefaultSystemDialer)
+	if !ok {
+		return errors.New("RegisterListenerController not supported in custom dialer")
+	}
+
+	return nil
 }
 
 // RegisterDialerControllerWithCleanup adds a dialer controller and returns a
-// cleanup function that removes that exact registration.
+// cleanup function that removes that exact registration without disturbing
+// controllers added directly to exported Controllers.
 func RegisterDialerControllerWithCleanup(ctl func(network, address string, c syscall.RawConn) error) (func(), error) {
 	if ctl == nil {
 		return nil, errors.New("nil listener controller")
@@ -287,7 +313,6 @@ func RegisterDialerControllerWithCleanup(ctl func(network, address string, c sys
 	nextControllerID++
 	id := nextControllerID
 	registeredControllers = append(registeredControllers, registeredController{id: id, fn: ctl})
-	Controllers = append(Controllers, ctl)
 	ControllersLock.Unlock()
 
 	var once sync.Once
@@ -301,11 +326,6 @@ func RegisterDialerControllerWithCleanup(ctl func(network, address string, c sys
 					break
 				}
 			}
-			rebuilt := make([]func(network, address string, c syscall.RawConn) error, 0, len(registeredControllers))
-			for _, rc := range registeredControllers {
-				rebuilt = append(rebuilt, rc.fn)
-			}
-			Controllers = rebuilt
 		})
 	}
 

@@ -9,8 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"golang.org/x/sync/singleflight"
 )
 
 type DialFunc func(context.Context) (net.Conn, error)
@@ -71,14 +69,22 @@ func dialWithFirstConn(first net.Conn, dial DialFunc) (DialFunc, func()) {
 		}
 }
 
+type alpnDial struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	aborted bool
+	err     error
+}
+
 type ALPNTransport struct {
 	ClientConfig
 	BaseContext      context.Context
 	OnProtocolChange func()
 
-	initGroup  singleflight.Group
 	ready      atomic.Bool
-	closed     atomic.Bool
+	mu         sync.Mutex
+	init       *alpnDial
 	rt         http.RoundTripper
 	dialH1     DialFunc
 	closeFirst func()
@@ -104,14 +110,14 @@ func (t *ALPNTransport) dialTLS(ctx context.Context) (net.Conn, string, error) {
 	return c, protocol, nil
 }
 
-func (t *ALPNTransport) initTransport(ctx context.Context) error {
+func (t *ALPNTransport) initTransport(ctx context.Context) (http.RoundTripper, DialFunc, func(), error) {
 	if t.Dial == nil {
-		return fmt.Errorf("http2: missing ALPN dialer")
+		return nil, nil, nil, fmt.Errorf("http2: missing ALPN dialer")
 	}
 
 	first, protocol, err := t.dialTLS(ctx)
 	if err != nil {
-		return err
+		return nil, nil, nil, err
 	}
 
 	cfg := t.ClientConfig
@@ -132,21 +138,16 @@ func (t *ALPNTransport) initTransport(ctx context.Context) error {
 		return c, nil
 	})
 	cfg.Dial = dialFn
-	t.closeFirst = closeFirst
 
 	switch protocol {
 	case NextProtoTLS:
-		t.rt = cfg.NewHTTP2Transport()
+		return cfg.NewHTTP2Transport(), nil, closeFirst, nil
 	case "http/1.1":
-		t.rt = cfg.NewHTTP1Transport()
-		t.dialH1 = cfg.Dial
+		return cfg.NewHTTP1Transport(), cfg.Dial, closeFirst, nil
 	default:
 		closeFirst()
-		t.closeFirst = nil
-		return fmt.Errorf("http2: unsupported ALPN %q", protocol)
+		return nil, nil, nil, fmt.Errorf("http2: unsupported ALPN %q", protocol)
 	}
-
-	return nil
 }
 
 // Cache the transport only after a successful TLS handshake.
@@ -158,38 +159,80 @@ func (t *ALPNTransport) negotiate(ctx context.Context) error {
 		return err
 	}
 
-	ch := t.initGroup.DoChan("alpn", func() (any, error) {
-		if t.ready.Load() {
-			return nil, nil
+	t.mu.Lock()
+	if t.ready.Load() {
+		t.mu.Unlock()
+		return nil
+	}
+	if t.BaseContext != nil {
+		if err := t.BaseContext.Err(); err != nil {
+			t.mu.Unlock()
+			return err
 		}
-		if t.closed.Load() {
-			return nil, context.Canceled
+	}
+	call := t.init
+	if call == nil {
+		timeout := 16 * time.Second
+		if dl, ok := ctx.Deadline(); ok {
+			if rem := time.Until(dl); rem > timeout {
+				timeout = min(rem, 30*time.Second)
+			}
 		}
-		// Detach from the first caller's cancel so canceling one stream cannot
-		// poison concurrent callers waiting on the same ALPN negotiation.
-		base := context.WithoutCancel(ctx)
+		base, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		var stopBase func() bool
 		if t.BaseContext != nil {
-			var cancel context.CancelFunc
-			base, cancel = context.WithCancel(base)
-			defer cancel()
-			stop := context.AfterFunc(t.BaseContext, cancel)
-			defer stop()
+			stopBase = context.AfterFunc(t.BaseContext, cancel)
 		}
-		if err := t.initTransport(base); err != nil {
-			return nil, err
+		call = &alpnDial{
+			done:   make(chan struct{}),
+			cancel: cancel,
 		}
-		t.ready.Store(true)
-		if t.closed.Load() && t.closeFirst != nil {
-			t.closeFirst()
-		}
-		return nil, nil
-	})
+		t.init = call
+		go func() {
+			defer func() {
+				if stopBase != nil {
+					stopBase()
+				}
+				cancel()
+			}()
+			rt, dialH1, closeFirst, err := t.initTransport(base)
+			t.mu.Lock()
+			if err != nil {
+				call.err = err
+			} else if call.aborted || call.waiters == 0 || (t.BaseContext != nil && t.BaseContext.Err() != nil) {
+				if closeFirst != nil {
+					closeFirst()
+				}
+				call.err = context.Canceled
+			} else {
+				t.rt = rt
+				t.dialH1 = dialH1
+				t.closeFirst = closeFirst
+				t.ready.Store(true)
+			}
+			if t.init == call {
+				t.init = nil
+			}
+			close(call.done)
+			t.mu.Unlock()
+		}()
+	}
+	call.waiters++
+	t.mu.Unlock()
 
 	select {
 	case <-ctx.Done():
+		t.mu.Lock()
+		call.waiters--
+		if call.waiters == 0 && t.init == call {
+			t.init = nil
+			call.aborted = true
+			call.cancel()
+		}
+		t.mu.Unlock()
 		return ctx.Err()
-	case res := <-ch:
-		return res.Err
+	case <-call.done:
+		return call.err
 	}
 }
 
@@ -204,14 +247,20 @@ func (t *ALPNTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (t *ALPNTransport) CloseIdleConnections() {
-	t.closed.Store(true)
-	if !t.ready.Load() {
-		return
+	t.mu.Lock()
+	if t.init != nil {
+		t.init.aborted = true
+		t.init.cancel()
+		t.init = nil
 	}
-	if t.closeFirst != nil {
-		t.closeFirst()
+	closeFirst := t.closeFirst
+	rt := t.rt
+	t.mu.Unlock()
+
+	if closeFirst != nil {
+		closeFirst()
 	}
-	if rt, ok := t.rt.(interface{ CloseIdleConnections() }); ok {
+	if rt, ok := rt.(interface{ CloseIdleConnections() }); ok {
 		rt.CloseIdleConnections()
 	}
 }

@@ -26,16 +26,24 @@ const NextProtoDQ = "doq"
 
 const handshakeTimeout = time.Second * 8
 
+type quicDialCall struct {
+	done           chan struct{}
+	callerCanceled bool
+	conn           *quic.Conn
+	err            error
+}
+
 // QUICNameServer implemented DNS over QUIC
 type QUICNameServer struct {
 	sync.RWMutex
 	cacheController *CacheController
 	destination     *net.Destination
 	connection      *quic.Conn
-	dialing         chan struct{}
+	dialing         *quicDialCall
 	closeCh         chan struct{}
 	closed          bool
 	clientIP        net.IP
+	dialConn        func(context.Context) (*quic.Conn, error)
 }
 
 // Close implements common.Closable.
@@ -254,7 +262,7 @@ func (s *QUICNameServer) getConnection(ctx context.Context) (*quic.Conn, error) 
 		stale := s.connection
 		s.connection = nil
 		if s.dialing != nil {
-			wait := s.dialing
+			call := s.dialing
 			s.Unlock()
 			if stale != nil {
 				_ = stale.CloseWithError(0, "")
@@ -262,19 +270,34 @@ func (s *QUICNameServer) getConnection(ctx context.Context) (*quic.Conn, error) 
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-wait:
+			case <-call.done:
+				if call.err != nil {
+					// Only retry if the elected dialer aborted due to its own caller's context
+					// (while this caller is still live); share upstream errors so
+					// concurrent queries do not trigger a 2*N serial handshake storm.
+					if call.callerCanceled && ctx.Err() == nil {
+						continue
+					}
+					return nil, call.err
+				}
 				continue
 			}
 		}
-		dialing := make(chan struct{})
-		s.dialing = dialing
+		dialCtx, cancel := context.WithCancel(ctx)
+		call := &quicDialCall{
+			done: make(chan struct{}),
+		}
+		s.dialing = call
 		closeCh := s.closeCh
+		dialFn := s.dialConn
+		if dialFn == nil {
+			dialFn = s.openConnection
+		}
 		s.Unlock()
 		if stale != nil {
 			_ = stale.CloseWithError(0, "")
 		}
 
-		dialCtx, cancel := context.WithCancel(ctx)
 		if closeCh != nil {
 			go func() {
 				select {
@@ -285,31 +308,41 @@ func (s *QUICNameServer) getConnection(ctx context.Context) (*quic.Conn, error) 
 			}()
 		}
 
-		conn, err := s.openConnection(dialCtx)
+		conn, err := dialFn(dialCtx)
 		if err != nil && dialCtx.Err() == nil {
 			// Retry once for transient QUIC handshake drops while still active.
-			conn, err = s.openConnection(dialCtx)
+			conn, err = dialFn(dialCtx)
 		}
+		callerCanceled := ctx.Err() != nil
 		cancel()
 
 		s.Lock()
-		s.dialing = nil
-		close(dialing)
 		if err != nil {
-			closed := s.closed
-			s.Unlock()
-			if closed {
-				return nil, context.Canceled
+			if s.closed {
+				call.err = context.Canceled
+			} else {
+				call.err = err
+				call.callerCanceled = callerCanceled
 			}
-			return nil, err
+			s.dialing = nil
+			close(call.done)
+			retErr := call.err
+			s.Unlock()
+			return nil, retErr
 		}
 		if s.closed {
+			call.err = context.Canceled
+			s.dialing = nil
+			close(call.done)
 			s.Unlock()
 			_ = conn.CloseWithError(0, "")
 			return nil, context.Canceled
 		}
 		prev := s.connection
 		s.connection = conn
+		call.conn = conn
+		s.dialing = nil
+		close(call.done)
 		s.Unlock()
 		if prev != nil {
 			_ = prev.CloseWithError(0, "")

@@ -345,7 +345,7 @@ startOver:
 		}
 		// With updater, the dialer controllers bind Xray's own sockets to the
 		// physical interface.
-		if block.systemDNS() && updater != nil {
+		if block.systemDNS() && currentUpdater() != nil {
 			t.resolver = resolveOnOwn()
 		}
 	}
@@ -355,7 +355,7 @@ startOver:
 		}
 	}
 
-	if updater != nil {
+	if currentUpdater() != nil {
 		// Xray's own connections have to stay out of the IP versions routed
 		// to the TUN, which needs Windows to honor the binding to updater's
 		// interface.
@@ -369,7 +369,9 @@ startOver:
 		// Only a registered callback goes into the fields: a nil pointer in
 		// them would not compare equal to nil in Close.
 		cbr, err := winipcfg.RegisterRouteChangeCallback(func(notificationType winipcfg.MibNotificationType, route *winipcfg.MibIPforwardRow2) {
-			updater.Update()
+			if u := currentUpdater(); u != nil {
+				u.Update()
+			}
 			t.guard.check()
 		})
 		if err != nil {
@@ -377,7 +379,9 @@ startOver:
 		}
 		t.cbr = cbr
 		cbi, err := winipcfg.RegisterInterfaceChangeCallback(func(notificationType winipcfg.MibNotificationType, iface *winipcfg.MibIPInterfaceRow) {
-			updater.Update()
+			if u := currentUpdater(); u != nil {
+				u.Update()
+			}
 			t.guard.check()
 		})
 		if err != nil {
@@ -453,7 +457,7 @@ type savedResolver struct {
 func resolveOnOwn() *savedResolver {
 	saved := &savedResolver{net.DefaultResolver.PreferGo, net.DefaultResolver.Dial}
 	dialer := &net.Dialer{Control: func(network, address string, c syscall.RawConn) error {
-		for _, ctl := range internet.Controllers {
+		for _, ctl := range internet.SnapshotControllers() {
 			if err := ctl(network, address, c); err != nil {
 				return err
 			}
@@ -741,9 +745,11 @@ func (g *outboundGuard) check() {
 	}
 	var luid winipcfg.LUID
 	var name string
-	if iface := updater.Get(); iface != nil {
-		luid, _ = winipcfg.LUIDFromIndex(uint32(iface.Index))
-		name = iface.Name
+	if u := currentUpdater(); u != nil {
+		if iface := u.Get(); iface != nil {
+			luid, _ = winipcfg.LUIDFromIndex(uint32(iface.Index))
+			name = iface.Name
+		}
 	}
 	if luid != g.luid {
 		g.restoreLocked()

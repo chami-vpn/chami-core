@@ -300,11 +300,6 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 	}
 	s.AddComponents(s.Inbound)
 
-	internet.InitSystemDialer(s.DNS, s.Outbound)
-	dnsRef, outRef := s.DNS, s.Outbound
-	s.AddCloseHook(func() {
-		internet.ResetSystemDialer(dnsRef, outRef)
-	})
 	for _, cfg := range config.Inbound {
 		if err := AddInboundHandler(s, cfg); err != nil {
 			return err
@@ -315,5 +310,11 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 			return err
 		}
 	}
+
+	internet.InitSystemDialer(s.DNS, s.Outbound)
+	dnsRef, outRef := s.DNS, s.Outbound
+	s.AddCloseHook(func() {
+		internet.ResetSystemDialer(dnsRef, outRef)
+	})
 	return nil
 }

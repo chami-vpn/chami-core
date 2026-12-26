@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -59,7 +60,11 @@ type systemDialerDeps struct {
 	obm outbound.Manager
 }
 
-var systemDeps atomic.Pointer[systemDialerDeps]
+var (
+	systemDeps      atomic.Pointer[systemDialerDeps]
+	systemDepsMu    sync.Mutex
+	systemDepsStack []*systemDialerDeps
+)
 
 func LookupForIP(ctx context.Context, domain string, strategy DomainStrategy, localAddr net.Address) ([]net.IP, error) {
 	deps := systemDeps.Load()
@@ -264,24 +269,38 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 }
 
 func InitSystemDialer(dc dns.Client, om outbound.Manager) {
+	systemDepsMu.Lock()
+	defer systemDepsMu.Unlock()
 	if dc == nil && om == nil {
+		systemDepsStack = nil
 		systemDeps.Store(nil)
 		return
 	}
-	systemDeps.Store(&systemDialerDeps{dns: dc, obm: om})
+	entry := &systemDialerDeps{dns: dc, obm: om}
+	for i := len(systemDepsStack) - 1; i >= 0; i-- {
+		if systemDepsStack[i].dns == dc && systemDepsStack[i].obm == om {
+			systemDepsStack = append(systemDepsStack[:i], systemDepsStack[i+1:]...)
+		}
+	}
+	systemDepsStack = append(systemDepsStack, entry)
+	systemDeps.Store(entry)
 }
 
-// ResetSystemDialer clears global references only if they still belong to the
-// closing instance, avoiding stale memory retention without clobbering a newer instance.
+// ResetSystemDialer removes the closing instance's references and restores
+// the previous live instance's dependencies (or clears them when none remain).
 func ResetSystemDialer(dc dns.Client, om outbound.Manager) {
-	for {
-		cur := systemDeps.Load()
-		if cur == nil || cur.dns != dc || cur.obm != om {
-			return
+	systemDepsMu.Lock()
+	defer systemDepsMu.Unlock()
+	for i := len(systemDepsStack) - 1; i >= 0; i-- {
+		if systemDepsStack[i].dns == dc && systemDepsStack[i].obm == om {
+			systemDepsStack = append(systemDepsStack[:i], systemDepsStack[i+1:]...)
+			break
 		}
-		if systemDeps.CompareAndSwap(cur, nil) {
-			return
-		}
+	}
+	if n := len(systemDepsStack); n > 0 {
+		systemDeps.Store(systemDepsStack[n-1])
+	} else {
+		systemDeps.Store(nil)
 	}
 }
 

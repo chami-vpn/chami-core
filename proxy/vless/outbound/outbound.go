@@ -54,6 +54,7 @@ type Handler struct {
 
 type ConnExpire struct {
 	Conn       stat.Connection
+	Err        error
 	Expire     time.Time
 	ExpireWall time.Time
 }
@@ -158,18 +159,22 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		h.parent.SetOutboundGateway(ctx, ob)
 		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	baseCtx, baseCancel := context.WithCancel(ctx)
+	ctx = baseCtx
 	var stopHandlerCancel func() bool
 	if h.ctx != nil {
-		stopHandlerCancel = context.AfterFunc(h.ctx, cancel)
+		stopHandlerCancel = context.AfterFunc(h.ctx, baseCancel)
+	}
+	cancel := func() {
+		if stopHandlerCancel != nil {
+			stopHandlerCancel()
+		}
+		baseCancel()
 	}
 	var rawConn stat.Connection
 	var timer *signal.ActivityTimer
 	defer func() {
 		if !native || err != nil {
-			if stopHandlerCancel != nil {
-				stopHandlerCancel()
-			}
 			if timer != nil {
 				timer.SetTimeout(0)
 			}
@@ -201,19 +206,31 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
+		var handlerDone <-chan struct{}
 		if h.ctx != nil {
 			if err := h.ctx.Err(); err != nil {
 				return nil, nil, err
 			}
+			handlerDone = h.ctx.Done()
 		}
 		h.initpre.Do(func() {
 			h.preConns = make(chan *ConnExpire)
-			h.preDemand = make(chan struct{})
+			h.preDemand = make(chan struct{}, 1)
+			baseWorkerCtx := h.ctx
+			if baseWorkerCtx == nil {
+				baseWorkerCtx = context.Background()
+			}
 			for range h.testpre { // TODO: randomize
 				go func() {
-					ctx := xctx.ContextWithID(h.ctx, session.NewID())
+					ctx := xctx.ContextWithID(baseWorkerCtx, session.NewID())
 					failures := 0
 					for ctx.Err() == nil {
+						// Consume any pending demand token before dialing so an already-in-flight
+						// request cannot trigger a redundant refill after idle expiry.
+						select {
+						case <-h.preDemand:
+						default:
+						}
 						ob := &session.Outbound{Target: rec.Destination}
 						h.parent.SetOutboundGateway(ctx, ob)
 						dialCtx := session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
@@ -224,8 +241,21 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 							}
 							failures++
 							errors.LogWarningInner(ctx, err, "pre-connect failed")
-							// Stop spinning when offline with no traffic; resume on demand.
+							// Stop spinning when offline: fail any currently waiting callers
+							// and park until a new request arrives.
 							if failures >= 5 {
+								select {
+								case <-h.preDemand:
+								default:
+								}
+							drainWaiters:
+								for {
+									select {
+									case h.preConns <- &ConnExpire{Err: err}:
+									default:
+										break drainWaiters
+									}
+								}
 								select {
 								case <-ctx.Done():
 									return
@@ -278,6 +308,12 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 				}()
 			}
 		})
+		// Signal demand once for this caller; a single request must not repeatedly
+		// re-wake a parked worker while the server is offline.
+		select {
+		case h.preDemand <- struct{}{}:
+		default:
+		}
 		for {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
@@ -291,11 +327,12 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 			select {
 			case <-ctx.Done():
 				return nil, nil, ctx.Err()
-			case <-h.ctx.Done():
+			case <-handlerDone:
 				return nil, nil, h.ctx.Err()
-			case h.preDemand <- struct{}{}:
-				continue
 			case connTime = <-h.preConns:
+			}
+			if connTime.Err != nil {
+				return nil, nil, errors.New("failed to find an available destination").Base(connTime.Err)
 			}
 			now := time.Now()
 			if now.Before(connTime.Expire) && (connTime.ExpireWall.IsZero() || now.Round(0).Before(connTime.ExpireWall)) {
@@ -303,6 +340,10 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 				break
 			}
 			connTime.Conn.Close()
+			select {
+			case h.preDemand <- struct{}{}:
+			default:
+			}
 		}
 	}
 

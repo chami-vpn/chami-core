@@ -31,7 +31,7 @@ func (c *Client) LookupIP(ctx context.Context, host string, option dns.IPOption)
 	}
 	var ips []net.IP
 	var err error
-	if len(internet.Controllers) > 0 {
+	if internet.HasControllers() {
 		ips, err = c.r.LookupIP(ctx, "ip", host)
 	} else {
 		ips, err = net.DefaultResolver.LookupIP(ctx, "ip", host)
@@ -80,7 +80,7 @@ func New() *Client {
 		Timeout: time.Second * 16,
 		Control: func(network, address string, c syscall.RawConn) error {
 			var errs []error
-			for _, ctl := range internet.Controllers {
+			for _, ctl := range internet.SnapshotControllers() {
 				if err := ctl(network, address, c); err != nil {
 					errs = append(errs, err)
 				}

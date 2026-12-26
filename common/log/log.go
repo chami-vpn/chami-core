@@ -1,6 +1,7 @@
 package log // import "github.com/xtls/xray-core/common/log"
 
 import (
+	"sync"
 	"sync/atomic"
 
 	"github.com/xtls/xray-core/common/serial"
@@ -49,28 +50,46 @@ func GetSeverity() Severity {
 	return Severity_Debug
 }
 
-var logHandler atomic.Pointer[Handler]
+var (
+	logHandler      atomic.Pointer[Handler]
+	logHandlerMu    sync.Mutex
+	logHandlerStack []Handler
+)
 
-// RegisterHandler registers a new handler as current log handler. Previous registered handler will be discarded.
+// RegisterHandler registers a new handler as current log handler.
 func RegisterHandler(handler Handler) {
 	if handler == nil {
 		panic("Log handler is nil")
 	}
-	logHandler.Store(&handler)
+	logHandlerMu.Lock()
+	for i := len(logHandlerStack) - 1; i >= 0; i-- {
+		if logHandlerStack[i] == handler {
+			logHandlerStack = append(logHandlerStack[:i], logHandlerStack[i+1:]...)
+		}
+	}
+	logHandlerStack = append(logHandlerStack, handler)
+	h := handler
+	logHandler.Store(&h)
+	logHandlerMu.Unlock()
 }
 
-// UnregisterHandler clears the global log handler if it still points to handler.
+// UnregisterHandler removes handler from the active log handler stack and
+// restores the previous registered handler (or clears it if none remain).
 func UnregisterHandler(handler Handler) {
 	if handler == nil {
 		return
 	}
-	for {
-		cur := logHandler.Load()
-		if cur == nil || *cur != handler {
-			return
-		}
-		if logHandler.CompareAndSwap(cur, nil) {
-			return
+	logHandlerMu.Lock()
+	for i := len(logHandlerStack) - 1; i >= 0; i-- {
+		if logHandlerStack[i] == handler {
+			logHandlerStack = append(logHandlerStack[:i], logHandlerStack[i+1:]...)
 		}
 	}
+	if n := len(logHandlerStack); n > 0 {
+		prev := logHandlerStack[n-1]
+		logHandler.Store(&prev)
+	} else {
+		logHandler.Store(nil)
+	}
+	logHandlerMu.Unlock()
 }

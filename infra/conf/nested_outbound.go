@@ -16,6 +16,18 @@ func findFieldCI(fields map[string]json.RawMessage, target string) (string, json
 	return "", nil, false
 }
 
+func hasDuplicateKeyCI(fields map[string]json.RawMessage) (string, bool) {
+	seen := make(map[string]struct{}, len(fields))
+	for k := range fields {
+		lower := strings.ToLower(k)
+		if _, exists := seen[lower]; exists {
+			return k, true
+		}
+		seen[lower] = struct{}{}
+	}
+	return "", false
+}
+
 func isNullJSON(raw json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
@@ -36,19 +48,22 @@ func normalizeOutbound(protocol string, data []byte) ([]byte, error) {
 	if err := json.Unmarshal(data, &root); err != nil {
 		return nil, err
 	}
+	if dup, ok := hasDuplicateKeyCI(root); ok {
+		return nil, fmt.Errorf("duplicate %q", dup)
+	}
 	nestedKey, nested, ok := findFieldCI(root, key)
 	if !ok {
 		return data, nil
 	}
 	delete(root, nestedKey)
-	if _, _, dup := findFieldCI(root, key); dup {
-		return nil, fmt.Errorf("duplicate %q", key)
-	}
 	var servers []map[string]json.RawMessage
 	if err := json.Unmarshal(nested, &servers); err != nil || len(servers) != 1 || servers[0] == nil {
 		return nil, fmt.Errorf("%s requires one server in %s", protocol, key)
 	}
 	server := servers[0]
+	if dup, ok := hasDuplicateKeyCI(server); ok {
+		return nil, fmt.Errorf("duplicate nested field %q", dup)
+	}
 	var address string
 	var port uint16
 	_, addrRaw, hasAddr := findFieldCI(server, "address")
@@ -60,9 +75,6 @@ func normalizeOutbound(protocol string, data []byte) ([]byte, error) {
 	usersKey, users, hasUsers := findFieldCI(server, "users")
 	if hasUsers {
 		delete(server, usersKey)
-		if _, _, dup := findFieldCI(server, "users"); dup {
-			return nil, fmt.Errorf("duplicate nested field %q", "users")
-		}
 	}
 	if key == "vnext" || (hasUsers && !isNullJSON(users)) {
 		var accounts []map[string]json.RawMessage
@@ -76,6 +88,9 @@ func normalizeOutbound(protocol string, data []byte) ([]byte, error) {
 			return nil, fmt.Errorf("expected one user in %s", key)
 		}
 		if len(accounts) == 1 {
+			if dup, ok := hasDuplicateKeyCI(accounts[0]); ok {
+				return nil, fmt.Errorf("duplicate nested user field %q", dup)
+			}
 			for field, value := range accounts[0] {
 				switch strings.ToLower(field) {
 				case "id", "encryption", "flow", "level", "email", "security", "alterid", "seed", "reverse", "testpre", "testseed", "multiplex", "user", "pass", "experiments":

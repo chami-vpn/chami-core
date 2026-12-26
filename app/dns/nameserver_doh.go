@@ -158,9 +158,16 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 				if !h2c {
 					stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
 					tlsConn, err := tls.ChromeClient(ctx, conn, &gotls.Config{ServerName: url.Hostname()})
-					if !stopClose() && err == nil {
-						_ = tlsConn.Close()
-						return nil, ctx.Err()
+					if !stopClose() {
+						if tlsConn != nil {
+							_ = tlsConn.Close()
+						} else {
+							_ = conn.Close()
+						}
+						if ctxErr := ctx.Err(); ctxErr != nil {
+							return nil, ctxErr
+						}
+						return nil, err
 					}
 					if err != nil {
 						_ = conn.Close()
@@ -285,12 +292,20 @@ func (s *DoHNameServer) dohHTTPSContext(ctx context.Context, b []byte) ([]byte, 
 	}
 
 	defer resp.Body.Close()
+	const maxDoHResponseBytes = 65535
 	if resp.StatusCode != http.StatusOK {
-		io.Copy(io.Discard, resp.Body) // flush resp.Body so that the conn is reusable
+		_, _ = io.CopyN(io.Discard, resp.Body, maxDoHResponseBytes) // bounded flush so the conn is reusable
 		return nil, fmt.Errorf("DOH server returned code %d", resp.StatusCode)
 	}
 
-	return io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDoHResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxDoHResponseBytes {
+		return nil, fmt.Errorf("DOH response exceeds %d bytes", maxDoHResponseBytes)
+	}
+	return data, nil
 }
 
 // QueryIP implements Server.

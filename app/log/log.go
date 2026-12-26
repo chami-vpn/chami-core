@@ -99,7 +99,11 @@ func (g *Instance) startInternal() error {
 
 // Start implements common.Runnable.Start().
 func (g *Instance) Start() error {
-	return g.startInternal()
+	if err := g.startInternal(); err != nil {
+		return err
+	}
+	log.RegisterHandler(g)
+	return nil
 }
 
 // Handle implements log.Handler.

@@ -1,14 +1,19 @@
 package dns
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/apernet/quic-go"
 	wire "github.com/miekg/dns"
 	dns "github.com/xtls/xray-core/app/dns/types"
 	"golang.org/x/net/dns/dnsmessage"
@@ -174,4 +179,140 @@ func TestSharedQueryBoundedTimeout(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestSharedQueryRespectsLongerDeadlineAndCaps(t *testing.T) {
+	t.Run("honors_20s", func(t *testing.T) {
+		cache := NewCacheController("local", false, false, 0)
+		defer cache.cacheCleanup.Close()
+		r := &waitingResolver{cache: cache, started: make(chan context.Context, 1)}
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := queryIP(ctx, r, "long.invalid", dns.IPOption{IPv4Enable: true})
+			done <- err
+		}()
+		upstream := <-r.started
+		deadline, ok := upstream.Deadline()
+		rem := time.Until(deadline)
+		if !ok || rem < 15*time.Second || rem > 21*time.Second {
+			t.Fatalf("shared query deadline = %v (ok=%v), want ~20s", rem, ok)
+		}
+		cancel()
+		<-done
+	})
+
+	t.Run("caps_at_60s", func(t *testing.T) {
+		cache := NewCacheController("local", false, false, 0)
+		defer cache.cacheCleanup.Close()
+		r := &waitingResolver{cache: cache, started: make(chan context.Context, 1)}
+		ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := queryIP(ctx, r, "capped.invalid", dns.IPOption{IPv4Enable: true})
+			done <- err
+		}()
+		upstream := <-r.started
+		deadline, ok := upstream.Deadline()
+		rem := time.Until(deadline)
+		if !ok || rem < 50*time.Second || rem > 61*time.Second {
+			t.Fatalf("shared query capped deadline = %v (ok=%v), want ~60s", rem, ok)
+		}
+		cancel()
+		<-done
+	})
+}
+
+func TestSERVFAILDoesNotOverwriteServeStaleOrLeakDualStack(t *testing.T) {
+	staleIP := net.ParseIP("192.0.2.55")
+	cache := NewCacheController("stale-test", false, true, 0)
+	defer cache.cacheCleanup.Close()
+
+	seed := &IPRecord{
+		ReqID:  1,
+		IP:     []net.IP{staleIP},
+		Expire: time.Now().Add(-time.Minute),
+	}
+	cache.updateRecord(&dnsRequest{domain: "stale.example.", reqType: dnsmessage.TypeA, start: time.Now()}, seed)
+
+	servfail := parseTestReply(t, negativeReply(dnsmessage.RCodeServerFailure, 0, 0, false))
+	cache.updateRecord(&dnsRequest{domain: "stale.example.", reqType: dnsmessage.TypeA, start: time.Now()}, servfail)
+	stored := cache.findRecords("stale.example.")
+	if stored == nil || stored.A == nil || len(stored.A.IP) != 1 || !stored.A.IP[0].Equal(staleIP) {
+		t.Fatalf("SERVFAIL overwrote serveStale record: %+v", stored)
+	}
+
+	cache.updateRecord(&dnsRequest{domain: "dual.example.", reqType: dnsmessage.TypeA, dualStack: true, start: time.Now()}, servfail)
+	if leaked := cache.findRecords("dual.example."); leaked != nil {
+		t.Fatalf("SERVFAIL retained under dualStack=true: %+v", leaked)
+	}
+}
+
+func TestQUICCoalescedDialSharesUpstreamError(t *testing.T) {
+	sentinel := errors.New("upstream handshake refused")
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var dialCalls atomic.Int32
+
+	s := &QUICNameServer{
+		cacheController: NewCacheController("quic-test", false, false, 0),
+		closeCh:         make(chan struct{}),
+		dialConn: func(ctx context.Context) (*quic.Conn, error) {
+			if dialCalls.Add(1) == 1 {
+				started <- struct{}{}
+				<-release
+			}
+			return nil, sentinel
+		},
+	}
+	defer s.Close()
+
+	err1 := make(chan error, 1)
+	err2 := make(chan error, 1)
+	go func() {
+		_, err := s.getConnection(t.Context())
+		err1 <- err
+	}()
+	<-started
+
+	go func() {
+		_, err := s.getConnection(t.Context())
+		err2 <- err
+	}()
+	time.Sleep(25 * time.Millisecond)
+	close(release)
+
+	e1, e2 := <-err1, <-err2
+	if !errors.Is(e1, sentinel) || !errors.Is(e2, sentinel) {
+		t.Fatalf("got errors (%v, %v), want both %v", e1, e2, sentinel)
+	}
+	if got := dialCalls.Load(); got != 2 {
+		t.Fatalf("dialCalls = %d, want 2 (1 initial + 1 transient retry, shared with waiter)", got)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDoHOversizedResponseRejected(t *testing.T) {
+	s := &DoHNameServer{
+		cacheController: NewCacheController("doh-limit", false, false, 0),
+		dohURL:          "https://dns.invalid/dns-query",
+		httpClient: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(bytes.NewReader(make([]byte, 70000))),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		},
+	}
+	defer s.Close()
+
+	_, err := s.dohHTTPSContext(t.Context(), []byte{0x00, 0x01})
+	if err == nil || !strings.Contains(err.Error(), "exceeds 65535 bytes") {
+		t.Fatalf("oversized DoH response error = %v, want exceeds 65535 bytes", err)
+	}
 }

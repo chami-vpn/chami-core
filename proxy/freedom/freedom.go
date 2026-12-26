@@ -370,6 +370,7 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	output := link.Writer
 
 	var conn stat.Connection
+	var preDialIfaceGen uint64
 	var blockedDest *net.Destination
 	var blockedRule *Firewall
 	err := retry.ExponentialBackoffContext(ctx, 5, 100).On(func() error {
@@ -421,6 +422,7 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 		var rawConn stat.Connection
 		var err error
 		if destination.Network == net.Network_UDP {
+			preDialIfaceGen = internet.DialerInterfaceGeneration()
 			rawConn, err = h.parent.StreamSettings.FinalMask.DialUDP(ctx, destination)
 		} else {
 			rawConn, err = h.parent.Transport.Dial(ctx, destination)
@@ -454,7 +456,7 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 		ob.OriginalTarget == destination && destination.Address.Family().IsIP() && !h.usesDialerProxy &&
 		h.config.DestinationOverride == nil && len(h.config.Noises) == 0 {
 		if packet, ok := stat.TryUnwrapStatsConn(conn).(*net.PacketConnWrapper); ok && net.DestinationFromAddr(packet.RemoteAddr()) == destination {
-			if release := h.tunMappings.join(packet, inbound, ob); release != nil {
+			if release := h.tunMappings.join(packet, inbound, ob, preDialIfaceGen); release != nil {
 				defer release()
 			}
 		}

@@ -60,13 +60,19 @@ func TestChaMiInvalidNestedOutbound(t *testing.T) {
 		t.Fatal("accepted plaintext public VLESS")
 	}
 
-	// Case-insensitive duplicate nested fields must be rejected.
-	for _, dup := range []string{
-		`{"vnext":[{"address":"127.0.0.1","port":443,"ID":"aaa","users":[{"id":"00000000-0000-4000-8000-000000000001","encryption":"none"}]}]}`,
-		`{"vnext":[{"address":"127.0.0.1","port":443,"users":[{"id":"00000000-0000-4000-8000-000000000001"}]}],"Multiplex":{"enabled":true},"vnext":[{"address":"127.0.0.1","port":443}]}`,
+	// Case-insensitive duplicate nested fields must be rejected (in root, server, and user objects).
+	for _, tc := range []struct {
+		proto, raw string
+	}{
+		{"vless", `{"vnext":[{"address":"127.0.0.1","port":443,"ID":"aaa","users":[{"id":"00000000-0000-4000-8000-000000000001","encryption":"none"}]}]}`},
+		{"vless", `{"vnext":[{"address":"127.0.0.1","port":443,"users":[{"id":"00000000-0000-4000-8000-000000000001"}]}],"VNEXT":[{"address":"127.0.0.1","port":443,"users":[{"id":"00000000-0000-4000-8000-000000000001"}]}]}`},
+		{"vless", `{"vnext":[{"address":"127.0.0.1","ADDRESS":"8.8.8.8","port":443,"users":[{"id":"00000000-0000-4000-8000-000000000001"}]}]}`},
+		{"vless", `{"vnext":[{"address":"127.0.0.1","port":443,"Port":80,"users":[{"id":"00000000-0000-4000-8000-000000000001"}]}]}`},
+		{"vless", `{"vnext":[{"address":"127.0.0.1","port":443,"users":[{"id":"00000000-0000-4000-8000-000000000001","ID":"00000000-0000-4000-8000-000000000002"}]}]}`},
+		{"trojan", `{"servers":[{"address":"127.0.0.1","port":443,"password":"a","PASSWORD":"b"}]}`},
 	} {
-		if _, err := normalizeOutbound("vless", []byte(dup)); err == nil {
-			t.Fatalf("accepted case-insensitive duplicate: %s", dup)
+		if _, err := normalizeOutbound(tc.proto, []byte(tc.raw)); err == nil {
+			t.Fatalf("accepted case-insensitive duplicate (%s): %s", tc.proto, tc.raw)
 		}
 	}
 

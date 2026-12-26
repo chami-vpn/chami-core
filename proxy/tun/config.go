@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 	"github.com/xtls/xray-core/common/errors"
@@ -18,24 +19,39 @@ type InterfaceUpdater struct {
 	iface     *net.Interface
 }
 
-var updater *InterfaceUpdater
+var activeUpdater atomic.Pointer[InterfaceUpdater]
 
-func (updater *InterfaceUpdater) Get() *net.Interface {
-	updater.Lock()
-	defer updater.Unlock()
-
-	return updater.iface
+func currentUpdater() *InterfaceUpdater {
+	return activeUpdater.Load()
 }
 
-func (updater *InterfaceUpdater) Update() {
-	updater.Lock()
-	defer updater.Unlock()
+func setUpdater(u *InterfaceUpdater) {
+	activeUpdater.Store(u)
+}
 
-	got, err := findOutboundInterface(updater.tunIndex, updater.fixedName)
+func clearUpdater(u *InterfaceUpdater) {
+	if u != nil {
+		activeUpdater.CompareAndSwap(u, nil)
+	}
+}
+
+func (u *InterfaceUpdater) Get() *net.Interface {
+	u.Lock()
+	defer u.Unlock()
+
+	return u.iface
+}
+
+func (u *InterfaceUpdater) Update() {
+	u.Lock()
+	defer u.Unlock()
+
+	got, err := findOutboundInterface(u.tunIndex, u.fixedName)
 	if err != nil {
 		errors.LogInfoInner(context.Background(), err, "[tun] failed to update interface")
-		if updater.iface != nil {
-			updater.iface = nil
+		if u.iface != nil {
+			internet.BumpDialerInterfaceGeneration()
+			u.iface = nil
 			internet.BumpDialerInterfaceGeneration()
 		}
 		return
@@ -43,18 +59,22 @@ func (updater *InterfaceUpdater) Update() {
 
 	if got == nil {
 		errors.LogInfo(context.Background(), "[tun] failed to update interface > got == nil")
-		if updater.iface != nil {
-			updater.iface = nil
+		if u.iface != nil {
+			internet.BumpDialerInterfaceGeneration()
+			u.iface = nil
 			internet.BumpDialerInterfaceGeneration()
 		}
 		return
 	}
 
-	if updater.iface != nil && updater.iface.Index == got.Index && updater.iface.Name == got.Name {
+	if u.iface != nil && u.iface.Index == got.Index && u.iface.Name == got.Name {
 		return
 	}
 
-	updater.iface = got
+	// Bracket the interface change with generation bumps so dials racing the switch
+	// always observe preDialGen != postDialGen and never join a mismatched UDP mapping.
+	internet.BumpDialerInterfaceGeneration()
+	u.iface = got
 	internet.BumpDialerInterfaceGeneration()
 	errors.LogInfo(context.Background(), "[tun] update interface ", got.Name, " ", got.Index)
 }

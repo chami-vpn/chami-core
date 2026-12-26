@@ -49,11 +49,14 @@ func newUdpConnectionHandler(handleConnection func(conn net.Conn, dest net.Desti
 	return handler
 }
 
-func (u *udpConnectionHandler) evictLRULocked(onlySource *net.Destination) *udpConn {
+func (u *udpConnectionHandler) evictLRULocked(onlySource *net.Destination, requireQueuedBytes bool) *udpConn {
 	var victimKey udpFlowKey
 	var victim *udpConn
 	for key, c := range u.udpConns {
 		if onlySource != nil && c.src != *onlySource {
+			continue
+		}
+		if requireQueuedBytes && !c.queue.hasQueued() {
 			continue
 		}
 		if victim == nil || c.lastActive.Load() < victim.lastActive.Load() {
@@ -110,26 +113,33 @@ func (u *udpConnectionHandler) HandlePacket(src net.Destination, dst net.Destina
 		if u.routeByDestination {
 			queue.totalBytes = &u.queuedBytes
 			if !queue.push(data) {
-				// Evict an LRU flow only if we are at a flow budget or eviction
-				// actually frees queued bytes for this packet.
-				needSourceEvict := u.flowsBySource[src] >= maxUDPFlowsPerSource
-				needGlobalEvict := len(u.udpConns) >= maxUDPFlows
-				if needSourceEvict {
-					u.evictLRULocked(&src)
-				} else if needGlobalEvict {
-					u.evictLRULocked(nil)
+				// Global byte budget is full; evict LRU flows that actually hold queued bytes
+				// (preferring flows from the same source, then global) so stalled flows cannot
+				// starve DNS or new UDP traffic below the flow-count cap.
+				pushed := false
+				for range 8 {
+					victim := u.evictLRULocked(&src, true)
+					if victim == nil {
+						victim = u.evictLRULocked(nil, true)
+					}
+					if victim == nil {
+						break
+					}
+					if queue.push(data) {
+						pushed = true
+						break
+					}
 				}
-				if !queue.push(data) {
+				if !pushed {
 					errors.LogDebug(context.Background(), "drop udp with size ", data.Len(), " to ", dst.NetAddr(), " > queue full 2")
 					data.Release()
 					return
 				}
-			} else {
-				if u.flowsBySource[src] >= maxUDPFlowsPerSource {
-					u.evictLRULocked(&src)
-				} else if len(u.udpConns) >= maxUDPFlows {
-					u.evictLRULocked(nil)
-				}
+			}
+			if u.flowsBySource[src] >= maxUDPFlowsPerSource {
+				u.evictLRULocked(&src, false)
+			} else if len(u.udpConns) >= maxUDPFlows {
+				u.evictLRULocked(nil, false)
 			}
 			u.flowsBySource[src]++
 		} else if !queue.push(data) {
@@ -286,12 +296,17 @@ const udpQueueLimit = 1024
 // channel of the same bound it only allocates for packets actually queued, so
 // the many idle flows kept until the idle timeout cost next to nothing.
 type packetQueue struct {
-	mu         sync.Mutex
-	items      []*buf.Buffer
-	limit      int
-	notify     chan struct{}
-	closed     bool
-	totalBytes *atomic.Int64
+	mu          sync.Mutex
+	items       []*buf.Buffer
+	limit       int
+	notify      chan struct{}
+	closed      bool
+	totalBytes  *atomic.Int64
+	queuedCount atomic.Int32
+}
+
+func (q *packetQueue) hasQueued() bool {
+	return q.queuedCount.Load() > 0
 }
 
 func newPacketQueue(limit int) *packetQueue {
@@ -313,6 +328,7 @@ func (q *packetQueue) push(b *buf.Buffer) bool {
 		}
 	}
 	q.items = append(q.items, b)
+	q.queuedCount.Store(int32(len(q.items)))
 	select {
 	case q.notify <- struct{}{}:
 	default:
@@ -334,6 +350,7 @@ func (q *packetQueue) pop() (*buf.Buffer, bool) {
 			if len(q.items) == 0 {
 				q.items = nil
 			}
+			q.queuedCount.Store(int32(len(q.items)))
 			q.mu.Unlock()
 			return b, true
 		}
@@ -358,6 +375,7 @@ func (q *packetQueue) discard() {
 		b.Release()
 	}
 	q.items = nil
+	q.queuedCount.Store(0)
 }
 
 func (q *packetQueue) close() {

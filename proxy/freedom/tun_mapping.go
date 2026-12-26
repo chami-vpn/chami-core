@@ -33,6 +33,9 @@ type udpDatagram struct {
 }
 
 type udpMapping struct {
+	pool      *udpMappings
+	key       udpMappingKey
+	family    xnet.AddressFamily
 	socket    *net.UDPConn
 	localAddr *net.UDPAddr
 	closedCh  chan struct{}
@@ -58,12 +61,16 @@ type sharedUDPFlow struct {
 	inbox    chan udpDatagram
 	done     chan struct{}
 	wake     chan struct{}
-	deadline atomic.Int64
+	deadline atomic.Pointer[time.Time]
 	closed   atomic.Bool
 	once     sync.Once
 }
 
-func (m *udpMappings) join(packet *xnet.PacketConnWrapper, in *session.Inbound, out *session.Outbound) func() {
+func (m *udpMappings) join(packet *xnet.PacketConnWrapper, in *session.Inbound, out *session.Outbound, preDialIfaceGen uint64) func() {
+	// Skip sharing if the outbound interface changed while this socket was being dialed.
+	if internet.DialerInterfaceGeneration() != preDialIfaceGen {
+		return nil
+	}
 	socket, ok := packet.PacketConn.(*net.UDPConn)
 	if !ok || socket.RemoteAddr() != nil {
 		return nil
@@ -85,14 +92,25 @@ func (m *udpMappings) join(packet *xnet.PacketConnWrapper, in *session.Inbound, 
 		source:   in.Source,
 		family:   out.Target.Address.Family(),
 		local:    local,
-		ifaceGen: internet.DialerInterfaceGeneration(),
+		ifaceGen: preDialIfaceGen,
 	}
 
 	var closeExtra *net.UDPConn
 	m.mu.Lock()
 	entry := m.entries[key]
+	if entry != nil {
+		select {
+		case <-entry.closedCh:
+			delete(m.entries, key)
+			entry = nil
+		default:
+		}
+	}
 	if entry == nil {
 		entry = &udpMapping{
+			pool:      m,
+			key:       key,
+			family:    key.family,
 			socket:    socket,
 			localAddr: localUDP,
 			closedCh:  make(chan struct{}),
@@ -138,12 +156,25 @@ func (e *udpMapping) readLoop() {
 		n, from, err := e.socket.ReadFromUDPAddrPort(b.Bytes())
 		if err != nil {
 			b.Release()
+			if isTransientUDPReadError(err) {
+				continue
+			}
 			e.readErr = err
+			e.pool.mu.Lock()
+			if e.pool.entries[e.key] == e {
+				delete(e.pool.entries, e.key)
+			}
 			close(e.closedCh)
+			e.pool.mu.Unlock()
 			return
 		}
 		b.Resize(0, int32(n))
 		ap := netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
+		if (e.family == xnet.AddressFamilyIPv4 && !ap.Addr().Is4()) ||
+			(e.family == xnet.AddressFamilyIPv6 && !ap.Addr().Is6()) {
+			b.Release()
+			continue
+		}
 		udpFrom := net.UDPAddrFromAddrPort(ap)
 		e.mu.Lock()
 		targetFlow := e.byTarget[ap]
@@ -230,8 +261,8 @@ func (f *sharedUDPFlow) ReadFrom(p []byte) (int, net.Addr, error) {
 		}
 		var timer *time.Timer
 		var timerCh <-chan time.Time
-		if ns := f.deadline.Load(); ns > 0 {
-			rem := time.Until(time.Unix(0, ns))
+		if dl := f.deadline.Load(); dl != nil {
+			rem := time.Until(*dl)
 			if rem <= 0 {
 				return 0, nil, os.ErrDeadlineExceeded
 			}
@@ -296,9 +327,10 @@ func (f *sharedUDPFlow) SetDeadline(t time.Time) error {
 
 func (f *sharedUDPFlow) SetReadDeadline(t time.Time) error {
 	if t.IsZero() {
-		f.deadline.Store(0)
+		f.deadline.Store(nil)
 	} else {
-		f.deadline.Store(t.UnixNano())
+		dl := t
+		f.deadline.Store(&dl)
 	}
 	select {
 	case f.wake <- struct{}{}:

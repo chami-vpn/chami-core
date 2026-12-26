@@ -276,6 +276,13 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
 		dirtyRec = c.dirtyips[req.domain]
 	}
 
+	// Never cache transient error responses (SERVFAIL/REFUSED/FORMERR) or overwrite
+	// serveStale entries with them; waiters already received the reply via pubsub.
+	if !rep.isNegative() && len(rep.IP) == 0 {
+		c.Unlock()
+		return
+	}
+
 	// The current callers already received the result. Avoid retaining
 	// uncacheable negatives, but still replace a stale record if present.
 	// For a dual lookup keep the expired marker so that arrival order

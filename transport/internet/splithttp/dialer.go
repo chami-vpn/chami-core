@@ -77,10 +77,10 @@ func (d *dialer) Close() error {
 }
 
 func (d *dialer) getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (DialerClient, *XmuxClient, error) {
-	return d.getHTTPClientOpt(ctx, dest, streamSettings, false)
+	return d.getHTTPClientOpt(ctx, dest, streamSettings, false, false)
 }
 
-func (d *dialer) getHTTPClientOpt(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig, retainInflight bool) (DialerClient, *XmuxClient, error) {
+func (d *dialer) getHTTPClientOpt(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig, retainRunning, retainInflight bool) (DialerClient, *XmuxClient, error) {
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 
 	if browser_dialer.HasBrowserDialer() && realityConfig == nil {
@@ -120,8 +120,13 @@ func (d *dialer) getHTTPClientOpt(ctx context.Context, dest net.Destination, str
 	}
 
 	xmuxClient, retired := xmuxManager.getXmuxClientRetiring(ctx, true)
-	if retainInflight && xmuxClient != nil {
-		xmuxClient.addInflight()
+	if xmuxClient != nil {
+		if retainRunning {
+			xmuxClient.AddRunning()
+		}
+		if retainInflight {
+			xmuxClient.addInflight()
+		}
 	}
 	d.mu.Unlock()
 
@@ -371,10 +376,19 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (result stat.Co
 	requestURL.Path = transportConfiguration.GetNormalizedPath()
 	requestURL.RawQuery = transportConfiguration.GetNormalizedQuery()
 
-	httpClient, xmuxClient, err := d.getHTTPClient(ctx, dest, streamSettings)
+	httpClient, xmuxClient, err := d.getHTTPClientOpt(ctx, dest, streamSettings, true, false)
 	if err != nil {
 		return nil, err
 	}
+	var ownedXmux []*XmuxClient
+	if xmuxClient != nil {
+		ownedXmux = append(ownedXmux, xmuxClient)
+	}
+	defer func() {
+		for _, c := range ownedXmux {
+			c.DoneRunning()
+		}
+	}()
 
 	mode := transportConfiguration.Mode
 	if mode == "" || mode == "auto" {
@@ -439,20 +453,19 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (result stat.Co
 		}
 		requestURL2.Path = config2.GetNormalizedPath()
 		requestURL2.RawQuery = config2.GetNormalizedQuery()
-		httpClient2, xmuxClient2, err = d.getHTTPClient(ctx, dest2, memory2)
+		httpClient2, xmuxClient2, err = d.getHTTPClientOpt(ctx, dest2, memory2, true, false)
 		if err != nil {
 			return nil, err
+		}
+		if xmuxClient2 != nil {
+			ownedXmux = append(ownedXmux, xmuxClient2)
 		}
 		errors.LogInfo(ctx, fmt.Sprintf("XHTTP is downloading from %s, mode %s, HTTP version %s, host %s", dest2, "stream-down", httpVersion2, requestURL2.Host))
 	}
 
-	if xmuxClient != nil {
-		xmuxClient.AddRunning()
-	}
-	if xmuxClient2 != nil && xmuxClient2 != xmuxClient {
-		xmuxClient2.AddRunning()
-	}
 	var closed atomic.Int32
+	connOwned := ownedXmux
+	ownedXmux = nil
 
 	// The caller owns setup; a successfully returned connection owns the requests.
 	streamCtx, cancelStreams := xctx.ContextWithParents(context.WithoutCancel(ctx), d.ctx)
@@ -465,17 +478,19 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (result stat.Co
 				return
 			}
 			cancelStreams()
-			if xmuxClient != nil {
-				xmuxClient.DoneRunning()
-			}
-			if xmuxClient2 != nil && xmuxClient2 != xmuxClient {
-				xmuxClient2.DoneRunning()
+			for _, c := range connOwned {
+				c.DoneRunning()
 			}
 		},
 	}
 
+	committed := false
 	defer func() {
 		stopDialCancel()
+		if !committed {
+			conn.Close()
+			return
+		}
 		if err := ctx.Err(); err != nil {
 			result, dialErr = nil, err
 		}
@@ -493,6 +508,7 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (result stat.Co
 		if err != nil {
 			return nil, err
 		}
+		committed = true
 		return stat.Connection(&conn), nil
 	} else { // stream-down
 		if xmuxClient2 != nil {
@@ -511,6 +527,7 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (result stat.Co
 		if err != nil {
 			return nil, err
 		}
+		committed = true
 		return stat.Connection(&conn), nil
 	}
 
@@ -584,7 +601,7 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (result stat.Co
 
 				if dynamicXmuxClient != nil && (dynamicXmuxClient.LeftRequests.Add(-1) <= 0 ||
 					(dynamicXmuxClient.UnreusableAt != time.Time{} && lastWrite.After(dynamicXmuxClient.UnreusableAt))) {
-					newHTTP, newXmux, err := d.getHTTPClientOpt(ctx, dest, streamSettings, true)
+					newHTTP, newXmux, err := d.getHTTPClientOpt(ctx, dest, streamSettings, false, true)
 					if err != nil {
 						buf.ReleaseMulti(chunk)
 						buf.ReleaseMulti(remainder)
@@ -631,6 +648,7 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (result stat.Co
 		}
 	}()
 
+	committed = true
 	return stat.Connection(&conn), nil
 }
 

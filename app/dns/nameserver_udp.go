@@ -36,7 +36,8 @@ type ClassicNameServer struct {
 
 type udpDnsRequest struct {
 	dnsRequest
-	ctx context.Context
+	ctx      context.Context
+	failures queryErrors
 }
 
 // NewClassicNameServer creates udp server object for remote resolving.
@@ -183,12 +184,14 @@ func (s *ClassicNameServer) HandleResponse(ctx context.Context, packet *udp_prot
 			b, err := dns.PackMessage(newReq.msg)
 			if err != nil {
 				errors.LogErrorInner(ctx, err, s.Name(), " failed to pack truncated DNS retry")
+				newReq.failures.report(&newReq.dnsRequest, err)
 				return
 			}
 			s.addPendingRequest(&newReq)
 			if err := s.udpServer.Dispatch(toDnsContext(newReq.ctx, s.address.String()), *s.address, b); err != nil {
 				s.removePendingRequest(&newReq)
 				errors.LogErrorInner(ctx, err, s.Name(), " failed to dispatch truncated DNS retry")
+				newReq.failures.report(&newReq.dnsRequest, err)
 			}
 			return
 		}
@@ -243,6 +246,7 @@ func (s *ClassicNameServer) sendQuery(ctx context.Context, failures queryErrors,
 		udpReq := &udpDnsRequest{
 			dnsRequest: *req,
 			ctx:        ctx,
+			failures:   failures,
 		}
 		b, err := dns.PackMessage(req.msg)
 		if err != nil {

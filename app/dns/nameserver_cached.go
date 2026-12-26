@@ -115,8 +115,15 @@ func fetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOp
 	q := cache.queries[key]
 	if q == nil {
 		// Keep routing metadata, let the last waiter cancel early, and bound
-		// the shared lookup so overlapping callers cannot livelock a domain.
-		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+		// the shared lookup so overlapping callers cannot livelock a domain
+		// while still honoring per-nameserver timeoutMs > 8s.
+		timeout := 8 * time.Second
+		if dl, ok := ctx.Deadline(); ok {
+			if rem := time.Until(dl); rem > timeout {
+				timeout = min(rem, 60*time.Second)
+			}
+		}
+		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 		q = &pendingQuery{done: make(chan struct{}), cancel: cancel}
 		cache.queries[key] = q
 		go func() {
