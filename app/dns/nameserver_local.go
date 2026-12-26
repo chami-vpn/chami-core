@@ -49,5 +49,10 @@ func NewLocalNameServer() *LocalNameServer {
 
 // NewLocalDNSClient creates localdns client object for directly lookup in system DNS.
 func NewLocalDNSClient(ipOption dns.IPOption) *Client {
-	return &Client{id: "localhost", server: NewLocalNameServer(), ipOption: &ipOption}
+	return &Client{
+		id:        "localhost",
+		server:    NewLocalNameServer(),
+		timeoutMs: 4000 * time.Millisecond,
+		ipOption:  &ipOption,
+	}
 }

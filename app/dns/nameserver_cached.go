@@ -112,6 +112,10 @@ func fetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOp
 	}
 	cache := s.getCacheController()
 	cache.queryMu.Lock()
+	if cache.queriesClosed {
+		cache.queryMu.Unlock()
+		return nil, 0, context.Canceled
+	}
 	q := cache.queries[key]
 	if q == nil {
 		// Keep routing metadata, let the last waiter cancel early, and bound

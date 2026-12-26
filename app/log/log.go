@@ -45,7 +45,6 @@ func New(ctx context.Context, config *Config) (*Instance, error) {
 	if err := g.startInternal(); err != nil {
 		return nil, err
 	}
-	log.RegisterHandler(g)
 
 	errors.LogDebug(ctx, "Logger started")
 	return g, nil
@@ -78,6 +77,7 @@ func (g *Instance) startInternal() error {
 	defer g.Unlock()
 
 	if g.active {
+		log.RegisterHandler(g)
 		return nil
 	}
 
@@ -94,16 +94,13 @@ func (g *Instance) startInternal() error {
 		return errors.New("failed to initialize error logger").Base(err)
 	}
 
+	log.RegisterHandler(g)
 	return nil
 }
 
 // Start implements common.Runnable.Start().
 func (g *Instance) Start() error {
-	if err := g.startInternal(); err != nil {
-		return err
-	}
-	log.RegisterHandler(g)
-	return nil
+	return g.startInternal()
 }
 
 // Handle implements log.Handler.
@@ -160,6 +157,7 @@ func (g *Instance) Close() error {
 	}
 
 	g.active = false
+	log.UnregisterHandler(g)
 
 	common.Close(g.accessLogger)
 	g.accessLogger = nil
@@ -167,7 +165,6 @@ func (g *Instance) Close() error {
 	common.Close(g.errorLogger)
 	g.errorLogger = nil
 
-	log.UnregisterHandler(g)
 	return nil
 }
 

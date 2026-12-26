@@ -73,6 +73,29 @@ func newIPRegistry() *IPRegistry {
 
 var IPReg = newIPRegistry()
 
+// ValidateIPRules verifies that rules load cleanly without registering them in IPReg.
+func ValidateIPRules(rules []*IPRule) error {
+	for _, r := range rules {
+		if r == nil {
+			return errors.New("nil IP rule")
+		}
+		switch v := r.Value.(type) {
+		case *IPRule_Custom:
+			if v.Custom == nil || v.Custom.Cidr == nil {
+				return errors.New("empty custom IP rule")
+			}
+		case *IPRule_Geoip:
+			if v.Geoip == nil {
+				return errors.New("empty geoip rule")
+			}
+		default:
+			return errors.New("unknown IP rule type")
+		}
+	}
+	_, err := buildOptimizedIPMatcher(newIPSetFactory(), rules)
+	return err
+}
+
 type ipMatcherState struct {
 	matcher IPMatcher
 }

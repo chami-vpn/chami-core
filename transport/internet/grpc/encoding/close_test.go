@@ -93,3 +93,39 @@ func TestCloseDuringSend(t *testing.T) {
 		})
 	}
 }
+
+type blockedServerSingle struct {
+	HunkConn
+	bs *blockedStream
+}
+
+func (s blockedServerSingle) Send(*Hunk) error { return s.bs.send() }
+
+func TestDrainSendIsBoundedWhenSendStalls(t *testing.T) {
+	s := &blockedStream{entered: make(chan struct{}), resume: make(chan struct{})}
+	defer close(s.resume)
+	_, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h := NewHunkReadWriter(blockedServerSingle{bs: s}, cancel)
+	go func() { _, _ = h.Write([]byte("data")) }()
+	<-s.entered
+
+	_ = h.Close()
+	start := time.Now()
+	h.drainSend() // Send stays stalled (flow control): must not deadlock the handler.
+	if elapsed := time.Since(start); elapsed < maxSendDrain/2 || elapsed > 3*maxSendDrain {
+		t.Fatalf("drainSend took %v, want ~%v", elapsed, maxSendDrain)
+	}
+}
+
+func TestDrainSendReturnsImmediatelyWhenIdle(t *testing.T) {
+	_, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h := NewHunkReadWriter(blockedServerSingle{bs: &blockedStream{}}, cancel)
+	_ = h.Close()
+	start := time.Now()
+	h.drainSend()
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("idle drainSend took %v", elapsed)
+	}
+}

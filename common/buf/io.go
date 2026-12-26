@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync"
 	"syscall"
 	"time"
 
@@ -31,48 +32,136 @@ type TimeoutReader interface {
 type TimeoutWrapperReader struct {
 	Reader
 	stats.Counter
-	mb   MultiBuffer
-	err  error
-	done chan struct{}
+	mu          sync.Mutex
+	mb          MultiBuffer
+	err         error
+	done        chan struct{}
+	interruptCh chan struct{}
+	interrupted bool
+}
+
+func (r *TimeoutWrapperReader) interruptChanLocked() <-chan struct{} {
+	if r.interruptCh == nil {
+		r.interruptCh = make(chan struct{})
+		if r.interrupted {
+			close(r.interruptCh)
+		}
+	}
+	return r.interruptCh
+}
+
+func (r *TimeoutWrapperReader) Interrupt() {
+	r.mu.Lock()
+	already := r.interrupted
+	r.interrupted = true
+	if !already && r.interruptCh != nil {
+		close(r.interruptCh)
+	}
+	mb := r.mb
+	r.mb = nil
+	if r.err == nil {
+		r.err = io.ErrClosedPipe
+	}
+	r.mu.Unlock()
+	ReleaseMulti(mb)
+	if ir, ok := r.Reader.(interface{ Interrupt() }); ok {
+		ir.Interrupt()
+	}
+}
+
+func (r *TimeoutWrapperReader) takeCompleted() (MultiBuffer, error) {
+	r.mu.Lock()
+	mb, err := r.mb, r.err
+	interrupted := r.interrupted
+	r.mb, r.err = nil, nil
+	r.done = nil
+	r.mu.Unlock()
+	if interrupted && err == nil {
+		ReleaseMulti(mb)
+		return nil, io.ErrClosedPipe
+	}
+	if r.Counter != nil {
+		r.Counter.Add(int64(mb.Len()))
+	}
+	return mb, err
 }
 
 func (r *TimeoutWrapperReader) ReadMultiBuffer() (MultiBuffer, error) {
-	if r.done != nil {
-		<-r.done
-		r.done = nil
-		if r.Counter != nil {
-			r.Counter.Add(int64(r.mb.Len()))
+	r.mu.Lock()
+	done := r.done
+	if done == nil {
+		if r.interrupted {
+			r.mu.Unlock()
+			return nil, io.ErrClosedPipe
 		}
-		return r.mb, r.err
+		r.mu.Unlock()
+		mb, err := r.Reader.ReadMultiBuffer()
+		if r.Counter != nil {
+			r.Counter.Add(int64(mb.Len()))
+		}
+		return mb, err
 	}
-	r.mb, r.err = r.Reader.ReadMultiBuffer()
-	if r.Counter != nil {
-		r.Counter.Add(int64(r.mb.Len()))
+	intCh := r.interruptChanLocked()
+	r.mu.Unlock()
+	select {
+	case <-done:
+		return r.takeCompleted()
+	default:
 	}
-	return r.mb, r.err
+	select {
+	case <-done:
+		return r.takeCompleted()
+	case <-intCh:
+		return nil, io.ErrClosedPipe
+	}
 }
 
 func (r *TimeoutWrapperReader) ReadMultiBufferTimeout(duration time.Duration) (MultiBuffer, error) {
-	if r.done == nil {
-		r.done = make(chan struct{})
+	r.mu.Lock()
+	if r.interrupted {
+		done := r.done
+		r.mu.Unlock()
+		if done != nil {
+			select {
+			case <-done:
+				return r.takeCompleted()
+			default:
+			}
+		}
+		return nil, io.ErrClosedPipe
+	}
+	done := r.done
+	if done == nil {
+		done = make(chan struct{})
+		r.done = done
 		go func() {
-			r.mb, r.err = r.Reader.ReadMultiBuffer()
-			close(r.done)
+			mb, err := r.Reader.ReadMultiBuffer()
+			r.mu.Lock()
+			if r.interrupted {
+				if err == nil {
+					err = io.ErrClosedPipe
+				}
+				r.err = err
+				r.mu.Unlock()
+				ReleaseMulti(mb)
+				close(done)
+				return
+			}
+			r.mb, r.err = mb, err
+			r.mu.Unlock()
+			close(done)
 		}()
 	}
-	timeout := make(chan struct{})
-	go func() {
-		time.Sleep(duration)
-		close(timeout)
-	}()
+	intCh := r.interruptChanLocked()
+	r.mu.Unlock()
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
 	select {
-	case <-r.done:
-		r.done = nil
-		if r.Counter != nil {
-			r.Counter.Add(int64(r.mb.Len()))
-		}
-		return r.mb, r.err
-	case <-timeout:
+	case <-done:
+		return r.takeCompleted()
+	case <-intCh:
+		return nil, io.ErrClosedPipe
+	case <-timer.C:
 		return nil, ErrReadTimeout
 	}
 }

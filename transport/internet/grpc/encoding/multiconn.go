@@ -30,16 +30,25 @@ func NewMultiHunkReadWriter(hc MultiHunkConn, cancel context.CancelFunc) *MultiH
 }
 
 func NewMultiHunkConn(hc MultiHunkConn, cancel context.CancelFunc, trustedXForwardedFor []string) net.Conn {
+	conn, _ := NewServerMultiHunkConn(hc, cancel, trustedXForwardedFor)
+	return conn
+}
+
+func NewServerMultiHunkConn(hc MultiHunkConn, cancel context.CancelFunc, trustedXForwardedFor []string) (net.Conn, func()) {
 	rAddr := remoteAddrFromContext(hc.Context(), trustedXForwardedFor)
 	lAddr := localAddrFromContext(hc.Context())
 	wrc := NewMultiHunkReadWriter(hc, cancel)
-	return cnc.NewConnection(
+	conn := cnc.NewConnection(
 		cnc.ConnectionInputMulti(wrc),
 		cnc.ConnectionOutputMulti(wrc),
 		cnc.ConnectionOnClose(wrc),
 		cnc.ConnectionRemoteAddr(rAddr),
 		cnc.ConnectionLocalAddr(lAddr),
 	)
+	return conn, func() {
+		_ = conn.Close()
+		wrc.drainSend()
+	}
 }
 
 func (h *MultiHunkReaderWriter) forceFetch() error {

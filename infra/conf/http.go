@@ -42,6 +42,9 @@ func (c *HTTPServerConfig) Build() (proto.Message, error) {
 	if len(c.Users) > 0 {
 		config.Accounts = make(map[string]string)
 		for _, account := range c.Users {
+			if account == nil {
+				return nil, errors.New("nil HTTP user config")
+			}
 			config.Accounts[account.Username] = account.Password
 		}
 	}

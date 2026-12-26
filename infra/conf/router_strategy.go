@@ -7,6 +7,7 @@ import (
 
 	"github.com/xtls/xray-core/app/observatory/burst"
 	"github.com/xtls/xray-core/app/router"
+	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/infra/conf/cfgcommon/duration"
 )
 
@@ -73,6 +74,11 @@ func (h HealthCheckSettings) Build() (proto.Message, error) {
 // Build implements Buildable.
 func (v *strategyLeastLoadConfig) Build() (proto.Message, error) {
 	config := &router.StrategyLeastLoadConfig{}
+	for _, w := range v.Costs {
+		if w == nil {
+			return nil, errors.New("nil leastLoad strategy weight")
+		}
+	}
 	config.Costs = v.Costs
 	config.Tolerance = float32(v.Tolerance)
 	if config.Tolerance < 0 {

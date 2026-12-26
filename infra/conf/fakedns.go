@@ -60,6 +60,9 @@ func (f *FakeDNSConfig) Build() (*fakedns.FakeDnsPoolMulti, error) {
 
 	if f.pools != nil {
 		for _, v := range f.pools {
+			if v == nil {
+				return nil, errors.New("nil FakeDNS pool")
+			}
 			fakeDNSPool.Pools = append(fakeDNSPool.Pools, &fakedns.FakeDnsPool{IpPool: v.IPPool, LruSize: v.LRUSize})
 		}
 		return &fakeDNSPool, nil
@@ -76,7 +79,7 @@ func (FakeDNSPostProcessingStage) Process(config *Config) error {
 
 	if config.DNSConfig != nil {
 		for _, v := range config.DNSConfig.Servers {
-			if v.Address.Family().IsDomain() && strings.EqualFold(v.Address.Domain(), "fakedns") {
+			if v != nil && v.Address != nil && v.Address.Address != nil && v.Address.Family().IsDomain() && strings.EqualFold(v.Address.Domain(), "fakedns") {
 				fakeDNSInUse = true
 			}
 		}

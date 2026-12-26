@@ -96,6 +96,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	if tcpSettings.HeaderSettings != nil {
 		auth, err := internet.CreateHeader(tcpSettings.HeaderSettings)
 		if err != nil {
+			_ = conn.Close()
 			return nil, errors.New("failed to create header authenticator").Base(err)
 		}
 		conn = auth.Client(conn)

@@ -12,21 +12,21 @@
 
 **ChaMi Core** — форк [Xray-core](https://github.com/XTLS/Xray-core) для встраивания в приложения и запуска из командной строки. Ядро написано на Go. Основные изменения касаются раздельной маршрутизации UDP, кэширования DNS и восстановления связи после обрыва.
 
-[**Версия 1.2.3**](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.3) основана на [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349)). Релиз содержит исходный код. [Сравнить с 1.2.2 →](https://github.com/chami-vpn/chami-core/compare/v1.2.2...v1.2.3)
+[**Версия 1.2.4**](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.4) основана на [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349)). Релиз содержит исходный код. [Сравнить с 1.2.3 →](https://github.com/chami-vpn/chami-core/compare/v1.2.3...v1.2.4)
 
-В **1.2.3** закрыты все замечания повторного аудита ядра: самовосстановление общего UDP-маппинга при ошибках чтения и `WSAECONNRESET` на Windows, защита буферной LRU-очереди TUN UDP от вытеснения пустых потоков, LIFO-восстановление глобальных логгера/`SystemDialer` и `RestartLogger`, изоляция контроллеров `Dialer` от `Controllers`, корректная отмена `ALPNTransport` и захват `XMUX.Running` под мьютексом, исправления оффлайн-пробуждения `VLESS testpre`, `serveStale` при `SERVFAIL`, коалесинга ошибок DoQ, лимита тела DoH и детерминированного CI на Linux. Подробнее в [истории версий](CHANGELOG.md).
+В **1.2.4** выполнен глубокий многоэтапный аудит безопасности и стабильности ядра: устранены nil-паники и DoS-векторы в `infra/conf` (`PortList`, `SplitHTTP` `sessionIDLength`, `dialerProxy` DFS за `O(V+E)`, `sendThrough` CIDR, `ReadCert`), добавлены безпобочная валидация `ValidateJSONConfig` и реестронезависимые `geodata.ValidateIPRules`/`ValidateDomainRules`, исправлены VLESS `testpre`, TUN `t.raw.Control` и дроп UDP на `EAGAIN`/`ENOBUFS`, Hysteria2 + ECH, HTTP/3 `clientCtx`, утечки буферов mKCP/MASQUE/gRPC, `QUICNameServer` (`DialSystem` + `DialerInterfaceGeneration`), таймаут `NewLocalDNSClient`, `TimeoutWrapperReader`, `task.Periodic`, `app/log`/`common/log`, а в CI добавлены полный прогон `./infra/conf`, кросс-платформенный `go vet` и сборка `freebsd/amd64`. Подробнее в [истории версий](CHANGELOG.md).
 
 ## Быстрый старт
 
 Если ваш проект уже импортирует Xray-core, откройте каталог главного модуля и выполните три команды.
 
 ```sh
-go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.2.3
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.2.4
 go mod tidy
 go list -m github.com/xtls/xray-core
 ```
 
-В выводе должна появиться строка с `=> github.com/chami-vpn/chami-core v1.2.3`. Путь импорта `github.com/xtls/xray-core` остаётся прежним.
+В выводе должна появиться строка с `=> github.com/chami-vpn/chami-core v1.2.4`. Путь импорта `github.com/xtls/xray-core` остаётся прежним.
 
 <details>
 <summary><strong>Переход с 1.1.1 · Go API и профили JSON</strong></summary>
@@ -59,10 +59,10 @@ go list -m github.com/xtls/xray-core
 
 ## Сборка
 
-Для версии 1.2.3 нужны Git и [Go 1.27.5](go.mod). Получите исходники стабильного выпуска и проверьте зависимости.
+Для версии 1.2.4 нужны Git и [Go 1.27.5](go.mod). Получите исходники стабильного выпуска и проверьте зависимости.
 
 ```sh
-git clone --branch v1.2.3 --depth 1 https://github.com/chami-vpn/chami-core.git
+git clone --branch v1.2.4 --depth 1 https://github.com/chami-vpn/chami-core.git
 cd chami-core
 go mod download
 go mod verify
@@ -101,16 +101,17 @@ printf '%s\n' '{"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"act
 
 ## Платформы и проверки
 
-| Платформа | Что проверено для 1.2.3 |
+| Платформа | Что проверено для 1.2.4 |
 | --- | --- |
-| Linux | Сборка для x86-64 и ARM64; `go vet` и пакетные/сквозные тесты с `-race` в CI по всем изменённым пакетам (включая `app/dns`, `app/router`, `common/http2`, `splithttp`, `proxy/tun`, `proxy/freedom`, `grpc`, `hysteria`, `kcp`, Vision и Shadowsocks UDP) |
-| macOS | Кросс-сборка для x86-64 и ARM64 в CI; локальные тесты с `-race` на macOS ARM64 |
-| Windows | Кросс-сборка для x86-64 и ARM64 |
-| Android | Кросс-сборка `android/arm64` (`-checklinkname=0`) в CI; локальные тесты `libv2ray` с `-race` и валидация конфигураций клиента через `run -test` |
+| Linux | Сборка для x86-64 и ARM64; `go vet` и пакетные/сквозные тесты с `-race` в CI по всем 39 изменённым пакетам (включая полный `./infra/conf`, `app/dns`, `app/router`, `common/buf`, `common/net`, `common/signal/pubsub`, `common/geodata`, `common/http2`, `splithttp`, `proxy/tun`, `proxy/freedom`, `grpc`, `hysteria`, `kcp`, Vision и Shadowsocks UDP) |
+| macOS | Кросс-сборка для x86-64 и ARM64 и cross-OS `go vet` в CI; локальные тесты с `-race` на macOS ARM64 |
+| Windows | Кросс-сборка для x86-64 и ARM64 и cross-OS `go vet` в CI |
+| FreeBSD | Кросс-сборка для x86-64 и cross-OS `go vet` в CI |
+| Android | Кросс-сборка `android/arm64` (`-checklinkname=0`) и cross-OS `go vet` в CI; локальные тесты `libv2ray` с `-race` и сборка `libv2ray.aar` по всем 4 ABI |
 
 Ядро обрабатывает трафик, который передаёт ему система. Правило `direct` отправляет трафик напрямую. На Android до начала передачи через туннель возможны прямые запросы, даже если система уже сообщила о подключении. При смене сервера отдельные запросы TCP и UDP могут потребовать повтора.
 
-[Результаты CI](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Локальные тесты](CONTRIBUTING.md#проверка) · [Условия проверки релиза](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.3)
+[Результаты CI](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Локальные тесты](CONTRIBUTING.md#проверка) · [Условия проверки релиза](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.4)
 
 ## Участие в проекте
 

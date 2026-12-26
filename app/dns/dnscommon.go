@@ -309,3 +309,10 @@ func toDnsContext(ctx context.Context, addr string) context.Context {
 	})
 	return dnsCtx
 }
+
+type cancelCloser func()
+
+func (f cancelCloser) Close() error {
+	f()
+	return nil
+}

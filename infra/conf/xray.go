@@ -3,6 +3,7 @@ package conf
 import (
 	"context"
 	"encoding/json"
+	stdnet "net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,11 +17,21 @@ import (
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core/configpb"
 	"github.com/xtls/xray-core/proxy/freedom"
+	"github.com/xtls/xray-core/proxy/http"
+	"github.com/xtls/xray-core/proxy/hysteria"
 	"github.com/xtls/xray-core/proxy/masque"
+	"github.com/xtls/xray-core/proxy/socks"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/inbound"
 	"github.com/xtls/xray-core/proxy/vless/outbound"
+	vmessoutbound "github.com/xtls/xray-core/proxy/vmess/outbound"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/finalmask/realm"
+	"github.com/xtls/xray-core/transport/internet/finalmask/udphop"
+	"github.com/xtls/xray-core/transport/internet/finalmask/xdns"
+	"github.com/xtls/xray-core/transport/internet/finalmask/xicmp"
+	"github.com/xtls/xray-core/transport/internet/splithttp"
+	"github.com/xtls/xray-core/transport/internet/tls"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -334,19 +345,28 @@ func (c *OutboundDetourConfig) Build() (*configpb.OutboundHandlerConfig, error) 
 	}
 
 	if c.SendThrough != nil {
-		address := ParseSendThough(c.SendThrough)
 		// Check if CIDR exists
 		if strings.Contains(*c.SendThrough, "/") {
-			senderSettings.ViaCidr = strings.Split(*c.SendThrough, "/")[1]
+			ip, ipNet, err := stdnet.ParseCIDR(*c.SendThrough)
+			if err != nil || ip == nil || ipNet == nil {
+				return nil, errors.New("invalid sendThrough CIDR: ", *c.SendThrough)
+			}
+			ones, _ := ipNet.Mask.Size()
+			if ones < 0 {
+				return nil, errors.New("invalid sendThrough CIDR: ", *c.SendThrough)
+			}
+			senderSettings.Via = net.NewIPOrDomain(net.IPAddress(ip))
+			senderSettings.ViaCidr = strings.SplitN(*c.SendThrough, "/", 2)[1]
 		} else {
+			address := ParseSendThough(c.SendThrough)
 			if address.Family().IsDomain() {
 				domain := address.Address.Domain()
 				if domain != "origin" && domain != "srcip" {
 					return nil, errors.New("unable to send through: " + address.String())
 				}
 			}
+			senderSettings.Via = address.Build()
 		}
-		senderSettings.Via = address.Build()
 	}
 
 	if c.StreamSetting != nil {
@@ -391,6 +411,9 @@ func (c *OutboundDetourConfig) Build() (*configpb.OutboundHandlerConfig, error) 
 
 	if _, ok := ts.(*masque.ClientConfig); !ok && senderSettings.StreamSettings != nil && senderSettings.StreamSettings.ProtocolName == "masque" {
 		return nil, errors.New("the masque transport can only be used by the masque outbound")
+	}
+	if err := validateOutboundEndpointPort(ts, senderSettings.StreamSettings); err != nil {
+		return nil, err
 	}
 
 	if _, ok := rawConfig.(*BlackholeConfig); ok {
@@ -591,10 +614,52 @@ func (c *Config) Override(o *Config, fn string) {
 
 // Build implements Buildable.
 func (c *Config) Build() (*configpb.Config, error) {
+	return c.build(true)
+}
+
+// BuildWithoutEnv builds the protobuf config without mutating process-wide environment variables.
+// Used for dry-run config validation on untrusted inputs.
+func (c *Config) BuildWithoutEnv() (*configpb.Config, error) {
+	return c.build(false)
+}
+
+func (c *Config) build(applyEnv bool) (built *configpb.Config, err error) {
 	for key, value := range c.Env {
-		if err := os.Setenv(key, value); err != nil {
-			return nil, errors.New("failed to apply environment configuration").Base(err)
+		if key == "" || strings.Contains(key, "=") || strings.IndexByte(key, 0) >= 0 || strings.IndexByte(value, 0) >= 0 {
+			return nil, errors.New("invalid environment variable key or value: ", key)
 		}
+	}
+	if applyEnv && len(c.Env) > 0 {
+		type savedEnv struct {
+			val string
+			ok  bool
+		}
+		prevEnv := make(map[string]savedEnv, len(c.Env))
+		for key, value := range c.Env {
+			oldVal, ok := os.LookupEnv(key)
+			prevEnv[key] = savedEnv{val: oldVal, ok: ok}
+			if err := os.Setenv(key, value); err != nil {
+				for k, prev := range prevEnv {
+					if prev.ok {
+						_ = os.Setenv(k, prev.val)
+					} else {
+						_ = os.Unsetenv(k)
+					}
+				}
+				return nil, errors.New("failed to apply environment configuration").Base(err)
+			}
+		}
+		defer func() {
+			if err != nil {
+				for k, prev := range prevEnv {
+					if prev.ok {
+						_ = os.Setenv(k, prev.val)
+					} else {
+						_ = os.Unsetenv(k)
+					}
+				}
+			}
+		}()
 	}
 
 	if err := PostProcessConfigureFile(c); err != nil {
@@ -743,7 +808,299 @@ func (c *Config) Build() (*configpb.Config, error) {
 		config.Outbound = append(config.Outbound, oc)
 	}
 
+	if err := validateDialerProxyGraph(config.Outbound); err != nil {
+		return nil, err
+	}
+
+	if applyEnv && hasQuicDebug(c) {
+		_ = os.Setenv("HYSTERIA_BBR_DEBUG", "true")
+		_ = os.Setenv("HYSTERIA_BRUTAL_DEBUG", "true")
+	}
+
 	return config, nil
+}
+
+func hasUDPHopRemotePorts(ss *internet.StreamConfig) bool {
+	if ss == nil {
+		return false
+	}
+	for _, mask := range ss.Udpmasks {
+		if mask == nil {
+			continue
+		}
+		if inst, err := mask.GetInstance(); err == nil {
+			if hop, ok := inst.(*udphop.Config); ok && (hop.Remote || hop.RemoteOnce) && len(hop.RemotePorts) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasPortlessUDPFinalMask(ss *internet.StreamConfig) bool {
+	if ss == nil {
+		return false
+	}
+	for _, mask := range ss.Udpmasks {
+		if mask == nil {
+			continue
+		}
+		inst, err := mask.GetInstance()
+		if err != nil {
+			continue
+		}
+		switch inst.(type) {
+		case *xicmp.Config, *xdns.Config, *realm.Config:
+			return true
+		}
+	}
+	return false
+}
+
+func hasDynamicPort(ss *internet.StreamConfig) bool {
+	if ss != nil && ss.ProtocolName == "xdrive" {
+		return true
+	}
+	if hasUDPHopRemotePorts(ss) || hasPortlessUDPFinalMask(ss) {
+		return true
+	}
+	if ss == nil || ss.SocketSettings == nil {
+		return false
+	}
+	switch ss.SocketSettings.AddressPortStrategy {
+	case internet.AddressPortStrategy_SrvPortOnly,
+		internet.AddressPortStrategy_SrvPortAndAddress,
+		internet.AddressPortStrategy_TxtPortOnly,
+		internet.AddressPortStrategy_TxtPortAndAddress:
+		return true
+	default:
+		return false
+	}
+}
+
+func isUnixEndpoint(addr *net.IPOrDomain) bool {
+	if addr == nil {
+		return false
+	}
+	d := addr.GetDomain()
+	return filepath.IsAbs(d) || strings.HasPrefix(d, "/") || strings.HasPrefix(d, "@")
+}
+
+func validateOutboundEndpointPort(ts proto.Message, ss *internet.StreamConfig) error {
+	if hasDynamicPort(ss) {
+		return nil
+	}
+	switch cfg := ts.(type) {
+	case *hysteria.ClientConfig:
+		if cfg.GetServer().GetPort() == 0 && !isUnixEndpoint(cfg.GetServer().GetAddress()) {
+			return errors.New("hysteria outbound port is not specified")
+		}
+	case *outbound.Config:
+		if cfg.GetVnext().GetPort() == 0 && !isUnixEndpoint(cfg.GetVnext().GetAddress()) {
+			return errors.New("VLESS outbound port is not specified")
+		}
+	case *vmessoutbound.Config:
+		if cfg.GetReceiver().GetPort() == 0 && !isUnixEndpoint(cfg.GetReceiver().GetAddress()) {
+			return errors.New("VMess outbound port is not specified")
+		}
+	case *socks.ClientConfig:
+		if cfg.GetServer().GetPort() == 0 && !isUnixEndpoint(cfg.GetServer().GetAddress()) {
+			return errors.New("SOCKS outbound port is not specified")
+		}
+	case *http.ClientConfig:
+		if cfg.GetServer().GetPort() == 0 && !isUnixEndpoint(cfg.GetServer().GetAddress()) {
+			return errors.New("HTTP outbound port is not specified")
+		}
+	}
+	return nil
+}
+
+func hasQuicDebug(c *Config) bool {
+	visited := make(map[*StreamConfig]bool)
+	var checkSplitHTTP func(sh *SplitHTTPConfig, depth int) bool
+	var checkStream func(ss *StreamConfig, depth int) bool
+
+	checkSplitHTTP = func(sh *SplitHTTPConfig, depth int) bool {
+		if sh == nil || depth > 16 {
+			return false
+		}
+		if sh.Extra != nil {
+			var extra SplitHTTPConfig
+			if err := json.Unmarshal(sh.Extra, &extra); err == nil {
+				return checkStream(extra.DownloadSettings, depth+1)
+			}
+			return false
+		}
+		return checkStream(sh.DownloadSettings, depth+1)
+	}
+
+	checkStream = func(ss *StreamConfig, depth int) bool {
+		if ss == nil || depth > 16 || visited[ss] {
+			return false
+		}
+		visited[ss] = true
+		if ss.FinalMask != nil {
+			if ss.FinalMask.QuicParams != nil && ss.FinalMask.QuicParams.Debug {
+				return true
+			}
+			for _, m := range ss.FinalMask.Udp {
+				if strings.EqualFold(m.Type, "xdns") && m.Settings != nil {
+					var x XDNS
+					if err := json.Unmarshal(*m.Settings, &x); err == nil {
+						for i := range x.Resolvers {
+							if x.Resolvers[i].QuicConfig != nil && x.Resolvers[i].QuicConfig.Debug {
+								return true
+							}
+						}
+					}
+				}
+			}
+		}
+		sh := ss.XHTTPSettings
+		if sh == nil {
+			sh = ss.SplitHTTPSettings
+		}
+		return checkSplitHTTP(sh, depth)
+	}
+	for i := range c.InboundConfigs {
+		if checkStream(c.InboundConfigs[i].StreamSetting, 0) {
+			return true
+		}
+	}
+	for i := range c.OutboundConfigs {
+		if checkStream(c.OutboundConfigs[i].StreamSetting, 0) {
+			return true
+		}
+	}
+	return false
+}
+
+const maxDialerProxyChainDepth = 8
+
+func validateDialerProxyGraph(outbounds []*configpb.OutboundHandlerConfig) error {
+	edges := make(map[string]map[string]struct{}, len(outbounds))
+	addEdge := func(from, to string) {
+		if to == "" {
+			return
+		}
+		if edges[from] == nil {
+			edges[from] = make(map[string]struct{})
+		}
+		edges[from][to] = struct{}{}
+	}
+	var collectStream func(tag string, ss *internet.StreamConfig, depth int)
+	collectStream = func(tag string, ss *internet.StreamConfig, depth int) {
+		if ss == nil || depth > 16 {
+			return
+		}
+		if dp := ss.GetSocketSettings().GetDialerProxy(); dp != "" {
+			addEdge(tag, dp)
+		}
+		for _, sec := range ss.SecuritySettings {
+			if sec == nil {
+				continue
+			}
+			if inst, err := sec.GetInstance(); err == nil {
+				if tlsCfg, ok := inst.(*tls.Config); ok {
+					if dp := tlsCfg.GetEchSocketSettings().GetDialerProxy(); dp != "" {
+						addEdge(tag, dp)
+					}
+				}
+			}
+		}
+		for _, mask := range ss.Udpmasks {
+			if mask == nil {
+				continue
+			}
+			inst, err := mask.GetInstance()
+			if err != nil {
+				continue
+			}
+			switch m := inst.(type) {
+			case *xdns.Config:
+				for _, r := range m.Resolvers {
+					if dp := r.GetTlsConfig().GetEchSocketSettings().GetDialerProxy(); dp != "" {
+						addEdge(tag, dp)
+					}
+				}
+			case *realm.Config:
+				if dp := m.GetTlsConfig().GetEchSocketSettings().GetDialerProxy(); dp != "" {
+					addEdge(tag, dp)
+				}
+			}
+		}
+		for _, ts := range ss.TransportSettings {
+			if ts == nil || ts.Settings == nil {
+				continue
+			}
+			if inst, err := ts.Settings.GetInstance(); err == nil {
+				if sh, ok := inst.(*splithttp.Config); ok && sh.DownloadSettings != nil {
+					collectStream(tag, sh.DownloadSettings, depth+1)
+				}
+			}
+		}
+	}
+	for _, ob := range outbounds {
+		if ob == nil || ob.SenderSettings == nil {
+			continue
+		}
+		inst, err := ob.SenderSettings.GetInstance()
+		if err != nil {
+			continue
+		}
+		sender, ok := inst.(*proxyman.SenderConfig)
+		if !ok {
+			continue
+		}
+		collectStream(ob.Tag, sender.StreamSettings, 0)
+	}
+	if len(edges) == 0 {
+		return nil
+	}
+
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	state := make(map[string]uint8, len(edges))
+	maxDepth := make(map[string]int, len(edges))
+
+	var dfs func(node string) (int, error)
+	dfs = func(node string) (int, error) {
+		switch state[node] {
+		case visiting:
+			return 0, errors.New("dialerProxy cycle detected involving outbound ", node)
+		case visited:
+			return maxDepth[node], nil
+		}
+		state[node] = visiting
+		best := 0
+		for next := range edges[node] {
+			if next == node {
+				return 0, errors.New("dialerProxy cycle detected involving outbound ", next)
+			}
+			d, err := dfs(next)
+			if err != nil {
+				return 0, err
+			}
+			if d+1 > best {
+				best = d + 1
+			}
+			if best > maxDialerProxyChainDepth {
+				return 0, errors.New("dialerProxy chain exceeds maximum depth of ", maxDialerProxyChainDepth)
+			}
+		}
+		state[node] = visited
+		maxDepth[node] = best
+		return best, nil
+	}
+	for tag := range edges {
+		if _, err := dfs(tag); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Convert string to Address.

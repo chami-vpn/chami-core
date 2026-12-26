@@ -137,27 +137,30 @@ func (c *FreedomConfig) Build() (proto.Message, error) {
 			if err != nil {
 				return nil, errors.New("Invalid PacketsFrom").Base(err)
 			}
+			if from <= 0 || to < from {
+				return nil, errors.New("PacketsFrom/PacketsTo must be positive and ordered")
+			}
 			config.Fragment.PacketsFrom = uint64(from)
 			config.Fragment.PacketsTo = uint64(to)
-			if config.Fragment.PacketsFrom == 0 {
-				return nil, errors.New("PacketsFrom can't be 0")
-			}
 		}
 
 		{
 			if c.Fragment.Length == nil {
 				return nil, errors.New("Length can't be empty")
 			}
+			if c.Fragment.Length.From <= 0 || c.Fragment.Length.To < c.Fragment.Length.From {
+				return nil, errors.New("Length must be positive")
+			}
 			config.Fragment.LengthMin = uint64(c.Fragment.Length.From)
 			config.Fragment.LengthMax = uint64(c.Fragment.Length.To)
-			if config.Fragment.LengthMin == 0 {
-				return nil, errors.New("LengthMin can't be 0")
-			}
 		}
 
 		{
 			if c.Fragment.Interval == nil {
 				return nil, errors.New("Interval can't be empty")
+			}
+			if c.Fragment.Interval.From < 0 || c.Fragment.Interval.To < c.Fragment.Interval.From {
+				return nil, errors.New("Interval can't be negative")
 			}
 			config.Fragment.IntervalMin = uint64(c.Fragment.Interval.From)
 			config.Fragment.IntervalMax = uint64(c.Fragment.Interval.To)
@@ -165,6 +168,9 @@ func (c *FreedomConfig) Build() (proto.Message, error) {
 
 		{
 			if c.Fragment.MaxSplit != nil {
+				if c.Fragment.MaxSplit.From < 0 || c.Fragment.MaxSplit.To < c.Fragment.MaxSplit.From {
+					return nil, errors.New("MaxSplit can't be negative")
+				}
 				config.Fragment.MaxSplitMin = uint64(c.Fragment.MaxSplit.From)
 				config.Fragment.MaxSplitMax = uint64(c.Fragment.MaxSplit.To)
 			}
@@ -178,6 +184,9 @@ func (c *FreedomConfig) Build() (proto.Message, error) {
 	if c.Noises != nil {
 		errors.PrintDeprecatedFeatureWarning(`"noises" in Freedom`, `"noise" in "streamSettings.finalmask.udp"`)
 		for _, n := range c.Noises {
+			if n == nil {
+				return nil, errors.New("nil freedom noise config")
+			}
 			NConfig, err := ParseNoise(n)
 			if err != nil {
 				return nil, err
@@ -220,6 +229,9 @@ func (c *FreedomConfig) Build() (proto.Message, error) {
 		}
 	}
 	for _, r := range firewall {
+		if r == nil {
+			return nil, errors.New("nil freedom firewall rule")
+		}
 		rule, err := r.Build()
 		if err != nil {
 			return nil, err
@@ -241,11 +253,14 @@ func ParseNoise(noise *Noise) (*freedom.Noise, error) {
 		if err != nil {
 			return nil, errors.New("invalid value for rand Length").Base(err)
 		}
+		if min > max {
+			min, max = max, min
+		}
+		if min <= 0 || max > 65536 {
+			return nil, errors.New("rand lengthMin/lengthMax must be between 1 and 65536")
+		}
 		NConfig.LengthMin = uint64(min)
 		NConfig.LengthMax = uint64(max)
-		if NConfig.LengthMin == 0 {
-			return nil, errors.New("rand lengthMin or lengthMax cannot be 0")
-		}
 
 	case "str":
 		// user input string
@@ -270,6 +285,9 @@ func ParseNoise(noise *Noise) (*freedom.Noise, error) {
 	}
 
 	if noise.Delay != nil {
+		if noise.Delay.From < 0 || noise.Delay.To < noise.Delay.From {
+			return nil, errors.New("noise delay can't be negative")
+		}
 		NConfig.DelayMin = uint64(noise.Delay.From)
 		NConfig.DelayMax = uint64(noise.Delay.To)
 	}
@@ -327,6 +345,9 @@ func (c *FreedomFirewallConfig) Build() (*freedom.FirewallConfig, error) {
 	}
 
 	if c.Delay != nil {
+		if c.Delay.From < 0 || c.Delay.To < c.Delay.From {
+			return nil, errors.New("firewall delay can't be negative")
+		}
 		rule.Delay = &freedom.Range{
 			Min: uint64(c.Delay.From),
 			Max: uint64(c.Delay.To),

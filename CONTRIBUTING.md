@@ -18,14 +18,14 @@
 ```sh
 go mod download
 go mod verify
-go vet -mod=readonly ./common/net/cnc ./common/retry ./common/session ./common/signal ./common/task \
+go vet -mod=readonly ./common/buf ./common/geodata ./common/net ./common/net/cnc ./common/retry ./common/session ./common/signal ./common/signal/pubsub ./common/task \
   ./common/http2 ./common/log ./common/platform/filesystem ./core ./core/runtime \
-  ./app/dispatcher ./app/dns ./app/dns/localdns ./app/log ./app/router ./infra/conf \
+  ./app/proxyman/outbound ./app/dispatcher ./app/dns ./app/dns/localdns ./app/log ./app/router ./infra/conf ./infra/conf/serial \
   ./proxy ./proxy/freedom ./proxy/hysteria ./proxy/masque ./proxy/tun ./proxy/vless/outbound \
   ./transport/internet ./transport/internet/grpc/... ./transport/internet/hysteria \
   ./transport/internet/kcp ./transport/internet/raw ./transport/internet/reality \
   ./transport/internet/splithttp ./transport/internet/tls ./transport/internet/xdrive
-go test -mod=readonly -race -count=1 ./common/net/cnc ./common/retry ./common/signal ./common/task \
+go test -mod=readonly -race -count=1 ./common/buf ./common/net ./common/net/cnc ./common/retry ./common/signal ./common/signal/pubsub ./common/task \
   ./common/http2 ./common/log ./common/platform/filesystem ./core ./core/runtime \
   ./app/proxyman/outbound ./app/dispatcher ./app/dns/localdns ./app/log \
   ./proxy ./proxy/shadowsocks ./proxy/freedom ./proxy/tun ./proxy/hysteria ./proxy/masque ./proxy/vless/outbound \
@@ -38,15 +38,14 @@ go test -mod=readonly -race -count=1 -skip '^TestChinaSites$' ./app/router
 
 ### Кэш DNS и совместимость профилей
 
-Эта выборка проверяет частичный сбой A/AAAA, срок хранения отрицательных ответов и ошибок, отмену запросов, обрезанные ответы и преобразование вложенных настроек.
+Эта выборка проверяет частичный сбой A/AAAA, срок хранения отрицательных ответов и ошибок, отмену запросов, обрезанные ответы, преобразование вложенных настроек и валидацию геоданных.
 
 ```sh
 go test -mod=readonly -race -count=1 \
-  -run '^Test(PartialDNSFailure|NegativeCache|QueryWaiters|TCPLastWaiterClosesSocket|TCPTruncatedReplyRejected|SERVFAIL|SharedQuery|QUICCoalescedDialSharesUpstreamError|DoHOversizedResponseRejected)' \
+  -run '^Test(PartialDNSFailure|NegativeCache|QueryWaiters|TCPLastWaiterClosesSocket|TCPTruncatedReplyRejected|SERVFAIL|SharedQuery|QUICCoalescedDialSharesUpstreamError|DoHOversizedResponseRejected|LocalDNSClientDefaultTimeout|CacheControllerClose|ClassicNameServerClose|QUICInterfaceGen|TCPDispatchCanceled|DoHDialCanceled)' \
   ./app/dns
-go test -mod=readonly -race -count=1 \
-  -run '^Test(ChaMiOutboundCompatibility|ChaMiInvalidNestedOutbound|HysteriaClientAddress|XHTTPPostSizeAndCongestion)$' \
-  ./infra/conf
+go test -mod=readonly -race -count=1 ./infra/conf ./infra/conf/serial
+go test -mod=readonly -race -count=1 -run '^TestValidate' ./common/geodata
 ```
 
 ### Проверка в приложении
@@ -70,7 +69,7 @@ go list -modfile=local.mod -m github.com/xtls/xray-core
 
 ## Автоматические проверки
 
-[ChaMi Core CI](.github/workflows/core-ci.yml) запускается при отправке коммитов в `main` и для pull request в эту ветку. Восемь заданий проверяют кросс-сборку для Windows, macOS, Linux (`amd64`/`arm64`) и Android (`arm64`), а также запускают `go vet` и пакетные/сквозные тесты с `-race` на Linux.
+[ChaMi Core CI](.github/workflows/core-ci.yml) запускается при отправке коммитов в `main` и для pull request в эту ветку. Девять заданий проверяют кросс-сборку для Windows, macOS, Linux (`amd64`/`arm64`), FreeBSD (`amd64`) и Android (`arm64`), а также запускают нативный и кросс-платформенный `go vet` и пакетные/сквозные тесты с `-race` на Linux.
 
 В [истории запусков для main](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) найдите свой коммит по SHA. При следующем пуше GitHub отменяет незавершённую проверку той же ветки и начинает новую.
 

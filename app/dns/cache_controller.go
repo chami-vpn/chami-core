@@ -33,10 +33,12 @@ type CacheController struct {
 	dirtyips map[string]*record
 
 	sync.RWMutex
+	closed        bool
 	pub           *pubsub.Service
 	cacheCleanup  *task.Periodic
 	highWatermark int
 	queryMu       sync.Mutex
+	queriesClosed bool
 	queries       map[string]*pendingQuery
 }
 
@@ -60,7 +62,21 @@ func NewCacheController(name string, disableCache bool, serveStale bool, serveEx
 
 // Close implements common.Closable.
 func (c *CacheController) Close() error {
-	return c.cacheCleanup.Close()
+	c.queryMu.Lock()
+	c.queriesClosed = true
+	for key, q := range c.queries {
+		delete(c.queries, key)
+		q.cancel()
+	}
+	c.queryMu.Unlock()
+
+	c.Lock()
+	c.closed = true
+	c.ips = nil
+	c.dirtyips = nil
+	err := c.cacheCleanup.Close()
+	c.Unlock()
+	return errors.Combine(err, c.pub.Close())
 }
 
 // CacheCleanup clears expired items from cache
@@ -80,7 +96,7 @@ func (c *CacheController) collectExpiredKeys() ([]string, error) {
 	c.RLock()
 	defer c.RUnlock()
 
-	if len(c.ips) == 0 {
+	if c.closed || len(c.ips) == 0 {
 		return nil, errors.New("nothing to do. stopping...")
 	}
 
@@ -111,7 +127,7 @@ func (c *CacheController) writeAndShrink(expiredKeys []string) {
 	defer c.Unlock()
 
 	// double check to prevent upper call multiple cleanup tasks
-	if c.dirtyips != nil {
+	if c.closed || c.dirtyips != nil {
 		return
 	}
 
@@ -231,6 +247,10 @@ func (c *CacheController) flush(batch []migrationEntry) {
 	c.Lock()
 	defer c.Unlock()
 
+	if c.closed || c.ips == nil {
+		return
+	}
+
 	for _, dirty := range batch {
 		if cur := c.ips[dirty.key]; cur != nil {
 			merge := &record{}
@@ -267,6 +287,10 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
 	}
 
 	c.Lock()
+	if c.closed {
+		c.Unlock()
+		return
+	}
 	lockWait := time.Since(req.start) - rtt
 
 	newRec := &record{}
@@ -317,6 +341,9 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
 	}
 
 	c.ips[req.domain] = newRec
+	if !c.serveStale || c.serveExpiredTTL != 0 {
+		common.Must(c.cacheCleanup.Start())
+	}
 	c.Unlock()
 
 	if pubRecord != nil {
@@ -327,10 +354,6 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
 	}
 
 	errors.LogInfo(context.Background(), c.name, " got answer: ", req.domain, " ", req.reqType, " -> ", rep.IP, ", rtt: ", rtt, ", lock: ", lockWait)
-
-	if !c.serveStale || c.serveExpiredTTL != 0 {
-		common.Must(c.cacheCleanup.Start())
-	}
 }
 
 func (c *CacheController) findRecords(domain string) *record {

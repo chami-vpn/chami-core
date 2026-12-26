@@ -237,9 +237,8 @@ func getGetCertificateFunc(c *tls.Config, ca []*atomic.Pointer[Certificate]) fun
 		}
 
 		if certExpired {
-			newCerts := make([]tls.Certificate, 0, len(c.Certificates))
-
 			access.Lock()
+			newCerts := make([]tls.Certificate, 0, len(c.Certificates))
 			for _, certificate := range c.Certificates {
 				if !isCertificateExpired(&certificate) {
 					newCerts = append(newCerts, certificate)
@@ -373,7 +372,7 @@ func (r *RandCarrier) verifyPeerCert(rawCerts [][]byte, verifiedChains [][]*x509
 			}
 		}
 		if verifyResult == foundCA {
-			errors.New("peer cert is invalid (against pinned CA and verifyPeerCertByName)")
+			return errors.New("peer cert is invalid (against pinned CA and verifyPeerCertByName)")
 		}
 		return errors.New("peer cert is invalid (against root CAs and verifyPeerCertByName)")
 	}

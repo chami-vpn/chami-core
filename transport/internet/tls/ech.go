@@ -3,9 +3,11 @@ package tls
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +27,7 @@ import (
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/crypto/cryptobyte"
+	"google.golang.org/protobuf/proto"
 )
 
 func ApplyECH(c *Config, config *tls.Config) error {
@@ -105,7 +108,15 @@ var (
 // sockopt can be nil if not specified.
 // if for clientForECHDOH, domain can be empty.
 func ECHCacheKey(server, domain string, sockopt *internet.SocketConfig) string {
-	return server + "|" + domain + "|" + fmt.Sprintf("%p", sockopt)
+	if sockopt == nil {
+		return server + "|" + domain + "|nil"
+	}
+	raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(sockopt)
+	if err != nil {
+		return server + "|" + domain + "|" + fmt.Sprintf("%p", sockopt)
+	}
+	sum := sha256.Sum256(raw)
+	return server + "|" + domain + "|" + hex.EncodeToString(sum[:16])
 }
 
 // Update updates the ECH config for given domain and server.
@@ -281,18 +292,24 @@ func dnsQuery(server string, domain string, sockopt *internet.SocketConfig) ([]b
 				errors.LogDebug(context.Background(), "Failed to close connection: ", err)
 			}
 		}()
+		// Ensure dialerProxy connections (whose SetDeadline is a no-op) also abort on timeout.
+		stopClose := context.AfterFunc(dnsTimeoutCtx, func() { _ = conn.Close() })
+		defer stopClose()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		m.SetEdns0(4096, false)
 		msg, err := m.Pack()
 		if err != nil {
 			return nil, 0, err
 		}
-		conn.Write(msg)
-		udpResponse := make([]byte, 512)
-		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		_, err = conn.Read(udpResponse)
+		if _, err := conn.Write(msg); err != nil {
+			return nil, 0, err
+		}
+		udpResponse := make([]byte, 4096)
+		n, err := conn.Read(udpResponse)
 		if err != nil {
 			return nil, 0, err
 		}
-		dnsResolve = udpResponse
+		dnsResolve = udpResponse[:n]
 	}
 	respMsg := new(dns.Msg)
 	err := respMsg.Unpack(dnsResolve)

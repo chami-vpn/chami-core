@@ -213,7 +213,11 @@ func (c *Client) QueryIP(ctx context.Context, domain string, option dns.IPOption
 		return nil, 0, dns.ErrEmptyResponse
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, c.timeoutMs)
+	timeout := c.timeoutMs
+	if timeout <= 0 {
+		timeout = 4000 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	ctx = session.ContextWithInbound(ctx, &session.Inbound{Tag: c.tag})
 	ips, ttl, err := c.server.QueryIP(ctx, domain, option)
 	cancel()

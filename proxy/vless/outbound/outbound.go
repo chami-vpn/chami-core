@@ -5,6 +5,7 @@ import (
 	"context"
 	gotls "crypto/tls"
 	"encoding/base64"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -46,10 +47,16 @@ type Handler struct {
 	stop          context.CancelFunc
 	multiplex     *multiplex.Client
 
-	testpre   uint32
-	initpre   sync.Once
-	preConns  chan *ConnExpire
-	preDemand chan struct{}
+	testpre       uint32
+	initpre       sync.Once
+	preConns      chan *ConnExpire
+	preMu         sync.Mutex
+	preWakeCh     chan struct{}
+	preOfflineCh  chan struct{}
+	preDemandGen  uint64
+	preOfflineGen uint64
+	preOfflineErr error
+	preWaiters    int
 }
 
 type ConnExpire struct {
@@ -215,7 +222,8 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		}
 		h.initpre.Do(func() {
 			h.preConns = make(chan *ConnExpire)
-			h.preDemand = make(chan struct{}, 1)
+			h.preWakeCh = make(chan struct{})
+			h.preOfflineCh = make(chan struct{})
 			baseWorkerCtx := h.ctx
 			if baseWorkerCtx == nil {
 				baseWorkerCtx = context.Background()
@@ -224,13 +232,12 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 				go func() {
 					ctx := xctx.ContextWithID(baseWorkerCtx, session.NewID())
 					failures := 0
+					var streakGen uint64
 					for ctx.Err() == nil {
-						// Consume any pending demand token before dialing so an already-in-flight
-						// request cannot trigger a redundant refill after idle expiry.
-						select {
-						case <-h.preDemand:
-						default:
-						}
+						h.preMu.Lock()
+						seenDemand := h.preDemandGen
+						h.preMu.Unlock()
+
 						ob := &session.Outbound{Target: rec.Destination}
 						h.parent.SetOutboundGateway(ctx, ob)
 						dialCtx := session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
@@ -239,30 +246,42 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 							if ctx.Err() != nil {
 								return
 							}
+							if failures == 0 {
+								streakGen = seenDemand
+							}
 							failures++
 							errors.LogWarningInner(ctx, err, "pre-connect failed")
-							// Stop spinning when offline: fail any currently waiting callers
-							// and park until a new request arrives.
+							// Stop spinning when offline: fail all waiting/pending callers
+							// atomically under preMu and park until a newer request arrives.
 							if failures >= 5 {
-								select {
-								case <-h.preDemand:
-								default:
-								}
-							drainWaiters:
-								for {
-									select {
-									case h.preConns <- &ConnExpire{Err: err}:
-									default:
-										break drainWaiters
-									}
-								}
-								select {
-								case <-ctx.Done():
-									return
-								case <-h.preDemand:
+								h.preMu.Lock()
+								// Do not let a lagging worker from a previously reported offline
+								// streak fail a newer demand generation that already woke peers.
+								if h.preOfflineGen > 0 && h.preOfflineGen >= streakGen && h.preDemandGen > h.preOfflineGen {
+									h.preMu.Unlock()
 									failures = 0
 									continue
 								}
+								h.preOfflineErr = err
+								if h.preDemandGen > h.preOfflineGen {
+									h.preOfflineGen = h.preDemandGen
+									close(h.preOfflineCh)
+									h.preOfflineCh = make(chan struct{})
+								}
+								parkedGen := h.preDemandGen
+								for h.preDemandGen == parkedGen {
+									wake := h.preWakeCh
+									h.preMu.Unlock()
+									select {
+									case <-ctx.Done():
+										return
+									case <-wake:
+									}
+									h.preMu.Lock()
+								}
+								h.preMu.Unlock()
+								failures = 0
+								continue
 							}
 							backoff := min(200*time.Millisecond<<min(failures-1, 7), 30*time.Second)
 							select {
@@ -290,13 +309,20 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 							idle.Stop()
 						case <-idle.C:
 							conn.Close()
-							// Refill only when a request needs a connection again.
-							select {
-							case <-ctx.Done():
-								return
-							case <-h.preDemand:
-								continue
+							// Refill only when a new request arrives after this idle expiry.
+							h.preMu.Lock()
+							for h.preWaiters == 0 && h.preDemandGen == seenDemand {
+								wake := h.preWakeCh
+								h.preMu.Unlock()
+								select {
+								case <-ctx.Done():
+									return
+								case <-wake:
+								}
+								h.preMu.Lock()
 							}
+							h.preMu.Unlock()
+							continue
 						}
 						// Pace refills slightly between consecutive handoffs.
 						select {
@@ -308,42 +334,68 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 				}()
 			}
 		})
-		// Signal demand once for this caller; a single request must not repeatedly
-		// re-wake a parked worker while the server is offline.
-		select {
-		case h.preDemand <- struct{}{}:
-		default:
-		}
-		for {
-			if err := ctx.Err(); err != nil {
-				return nil, nil, err
-			}
-			if h.ctx != nil {
-				if err := h.ctx.Err(); err != nil {
-					return nil, nil, err
+		// Scope preWaiters strictly to preconnect acquisition so workers can park
+		// when idle while existing proxied connections stay open.
+		var preErr error
+		conn, preErr = func() (stat.Connection, error) {
+			h.preMu.Lock()
+			h.preWaiters++
+			h.preDemandGen++
+			myDemandGen := h.preDemandGen
+			close(h.preWakeCh)
+			h.preWakeCh = make(chan struct{})
+			h.preMu.Unlock()
+			defer func() {
+				h.preMu.Lock()
+				h.preWaiters--
+				h.preMu.Unlock()
+			}()
+			for {
+				if err := ctx.Err(); err != nil {
+					return nil, err
 				}
+				if h.ctx != nil {
+					if err := h.ctx.Err(); err != nil {
+						return nil, err
+					}
+				}
+				h.preMu.Lock()
+				if h.preOfflineGen >= myDemandGen {
+					offlineErr := h.preOfflineErr
+					h.preMu.Unlock()
+					return nil, errors.New("failed to find an available destination").Base(offlineErr)
+				}
+				offlineCh := h.preOfflineCh
+				h.preMu.Unlock()
+
+				var connTime *ConnExpire
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-handlerDone:
+					return nil, h.ctx.Err()
+				case <-offlineCh:
+					continue
+				case connTime = <-h.preConns:
+				}
+				if connTime.Err != nil {
+					return nil, errors.New("failed to find an available destination").Base(connTime.Err)
+				}
+				now := time.Now()
+				if now.Before(connTime.Expire) && (connTime.ExpireWall.IsZero() || now.Round(0).Before(connTime.ExpireWall)) {
+					return connTime.Conn, nil
+				}
+				connTime.Conn.Close()
+				h.preMu.Lock()
+				h.preDemandGen++
+				myDemandGen = h.preDemandGen
+				close(h.preWakeCh)
+				h.preWakeCh = make(chan struct{})
+				h.preMu.Unlock()
 			}
-			var connTime *ConnExpire
-			select {
-			case <-ctx.Done():
-				return nil, nil, ctx.Err()
-			case <-handlerDone:
-				return nil, nil, h.ctx.Err()
-			case connTime = <-h.preConns:
-			}
-			if connTime.Err != nil {
-				return nil, nil, errors.New("failed to find an available destination").Base(connTime.Err)
-			}
-			now := time.Now()
-			if now.Before(connTime.Expire) && (connTime.ExpireWall.IsZero() || now.Round(0).Before(connTime.ExpireWall)) {
-				conn = connTime.Conn
-				break
-			}
-			connTime.Conn.Close()
-			select {
-			case h.preDemand <- struct{}{}:
-			default:
-			}
+		}()
+		if preErr != nil {
+			return nil, nil, preErr
 		}
 	}
 
@@ -511,18 +563,33 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		timeoutReader, ok := clientReader.(buf.TimeoutReader)
 		if ok {
 			multiBuffer, err1 := timeoutReader.ReadMultiBufferTimeout(time.Millisecond * 500)
-			if err1 == nil {
+			wrotePayload := false
+			if !multiBuffer.IsEmpty() {
+				wrotePayload = true
 				if err := serverWriter.WriteMultiBuffer(multiBuffer); err != nil {
 					return err // ...
 				}
-			} else if err1 != buf.ErrReadTimeout {
-				return err1
-			} else if requestAddons.Flow == vless.XRV {
-				mb := make(buf.MultiBuffer, 1)
-				errors.LogInfo(ctx, "Insert padding with empty content to camouflage VLESS header ", mb.Len())
-				if err := serverWriter.WriteMultiBuffer(mb); err != nil {
-					return err // ...
+			} else if len(multiBuffer) > 0 {
+				buf.ReleaseMulti(multiBuffer)
+			}
+			if errors.Cause(err1) == io.EOF {
+				if !wrotePayload {
+					return err1
 				}
+				if err := bufferWriter.SetBuffered(false); err != nil {
+					return errors.New("failed to write A request payload").Base(err)
+				}
+				return nil
+			} else if err1 == buf.ErrReadTimeout {
+				if requestAddons.Flow == vless.XRV {
+					mb := make(buf.MultiBuffer, 1)
+					errors.LogInfo(ctx, "Insert padding with empty content to camouflage VLESS header ", mb.Len())
+					if err := serverWriter.WriteMultiBuffer(mb); err != nil {
+						return err // ...
+					}
+				}
+			} else if err1 != nil {
+				return err1
 			}
 		} else {
 			errors.LogDebug(ctx, "Reader is not timeout reader, will send out vless header separately from first payload")

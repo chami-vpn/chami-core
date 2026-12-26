@@ -3,11 +3,18 @@ package dns
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	gotls "crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +23,9 @@ import (
 	"github.com/apernet/quic-go"
 	wire "github.com/miekg/dns"
 	dns "github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/common/buf"
+	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -314,5 +324,200 @@ func TestDoHOversizedResponseRejected(t *testing.T) {
 	_, err := s.dohHTTPSContext(t.Context(), []byte{0x00, 0x01})
 	if err == nil || !strings.Contains(err.Error(), "exceeds 65535 bytes") {
 		t.Fatalf("oversized DoH response error = %v, want exceeds 65535 bytes", err)
+	}
+}
+
+type staticServer struct {
+	ips []xnet.IP
+}
+
+func (s staticServer) Name() string         { return "static" }
+func (s staticServer) IsDisableCache() bool { return true }
+func (s staticServer) QueryIP(ctx context.Context, _ string, _ dns.IPOption) ([]xnet.IP, uint32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	return s.ips, 60, nil
+}
+
+func TestLocalDNSClientDefaultTimeout(t *testing.T) {
+	c := NewLocalDNSClient(dns.IPOption{IPv4Enable: true, IPv6Enable: true})
+	if c.timeoutMs <= 0 {
+		t.Fatalf("NewLocalDNSClient timeoutMs = %v, want > 0", c.timeoutMs)
+	}
+	// A Client constructed with zero timeoutMs must still fall back to a non-zero timeout.
+	ipOpt := dns.IPOption{IPv4Enable: true}
+	zeroTimeout := &Client{
+		server:   staticServer{ips: []xnet.IP{net.ParseIP("192.0.2.1")}},
+		ipOption: &ipOpt,
+	}
+	ips, _, err := zeroTimeout.QueryIP(t.Context(), "example.com", ipOpt)
+	if err != nil || len(ips) != 1 {
+		t.Fatalf("QueryIP with zero timeoutMs failed: ips=%v err=%v", ips, err)
+	}
+}
+
+func TestCacheControllerClosePreventsTimerResurrection(t *testing.T) {
+	cache := NewCacheController("close-test", false, false, 0)
+	if err := cache.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	// Late response arriving after Close must not repopulate cache or restart cacheCleanup.
+	rec := &IPRecord{ReqID: 1, IP: []xnet.IP{net.ParseIP("192.0.2.9")}, Expire: time.Now().Add(time.Minute)}
+	cache.updateRecord(&dnsRequest{domain: "late.example.", reqType: dnsmessage.TypeA, start: time.Now()}, rec)
+	if stored := cache.findRecords("late.example."); stored != nil {
+		t.Fatalf("closed CacheController retained late record: %+v", stored)
+	}
+
+	r := &waitingResolver{cache: cache, started: make(chan context.Context, 1)}
+	if _, _, err := fetch(t.Context(), r, "late.example.", dns.IPOption{IPv4Enable: true}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("fetch after Close = %v, want context.Canceled", err)
+	}
+}
+
+func TestClassicNameServerClosePreventsTimerResurrection(t *testing.T) {
+	s := NewClassicNameServer(xnet.UDPDestination(xnet.ParseAddress("127.0.0.1"), 53), nil, false, false, 0, nil)
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	req := &udpDnsRequest{
+		dnsRequest: dnsRequest{
+			domain: "closed.example.",
+			msg:    &dnsmessage.Message{Header: dnsmessage.Header{ID: 7}},
+		},
+		ctx: t.Context(),
+	}
+	if s.addPendingRequest(req) {
+		t.Fatal("addPendingRequest returned true after Close")
+	}
+}
+
+func TestQUICInterfaceGenInvalidatesCachedConn(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvTLS := &gotls.Config{
+		Certificates: []gotls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		NextProtos:   []string{NextProtoDQ},
+	}
+	ln, err := quic.ListenAddr("127.0.0.1:0", srvTLS, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept(context.Background())
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = c.CloseWithError(0, "") })
+		}
+	}()
+
+	var dialCalls atomic.Int32
+	s := &QUICNameServer{
+		cacheController: NewCacheController("quic-gen", false, false, 0),
+		closeCh:         make(chan struct{}),
+		dialConn: func(ctx context.Context) (*quic.Conn, error) {
+			dialCalls.Add(1)
+			return quic.DialAddr(ctx, ln.Addr().String(), &gotls.Config{
+				InsecureSkipVerify: true,
+				NextProtos:         []string{NextProtoDQ},
+			}, nil)
+		},
+	}
+	defer s.Close()
+
+	// Two calls on the same generation must reuse the single cached connection.
+	st1, err := s.getConnection(t.Context())
+	if err != nil {
+		t.Fatalf("first getConnection failed: %v", err)
+	}
+	st2, err := s.getConnection(t.Context())
+	if err != nil {
+		t.Fatalf("second getConnection failed: %v", err)
+	}
+	if st1 != st2 || dialCalls.Load() != 1 {
+		t.Fatalf("expected cached connection reuse on same generation: st1==st2:%v dialCalls=%d", st1 == st2, dialCalls.Load())
+	}
+
+	// Bumping interface generation must evict the live cached connection and redial.
+	internet.BumpDialerInterfaceGeneration()
+	st3, err := s.getConnection(t.Context())
+	if err != nil {
+		t.Fatalf("third getConnection after gen bump failed: %v", err)
+	}
+	if st3 == st1 || dialCalls.Load() != 2 {
+		t.Fatalf("expected redial after interface generation bump: same=%v dialCalls=%d", st3 == st1, dialCalls.Load())
+	}
+}
+
+type cancelingDispatcher struct {
+	canceled chan struct{}
+}
+
+func (d *cancelingDispatcher) Type() interface{} { return nil }
+func (d *cancelingDispatcher) Start() error      { return nil }
+func (d *cancelingDispatcher) Close() error      { return nil }
+func (d *cancelingDispatcher) Dispatch(ctx context.Context, _ xnet.Destination) (*buf.Link, error) {
+	<-ctx.Done()
+	close(d.canceled)
+	return nil, ctx.Err()
+}
+func (d *cancelingDispatcher) DispatchLink(context.Context, xnet.Destination, *buf.Link) error {
+	return nil
+}
+
+func TestTCPDispatchCanceledOnQueryCancel(t *testing.T) {
+	u, _ := url.Parse("tcp://192.0.2.53:53")
+	d := &cancelingDispatcher{canceled: make(chan struct{})}
+	s, err := NewTCPNameServer(u, d, true, false, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancel()
+	_, err = s.dial(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation error, got %v", err)
+	}
+	select {
+	case <-d.canceled:
+	case <-time.After(time.Second):
+		t.Fatal("dispatcher.Dispatch context was not canceled when TCP DNS dial canceled")
+	}
+}
+
+func TestDoHDialCanceledOnQueryCancel(t *testing.T) {
+	u, _ := url.Parse("https://192.0.2.53/dns-query")
+	d := &cancelingDispatcher{canceled: make(chan struct{})}
+	s := NewDoHNameServer(u, d, false, true, false, 0, nil)
+	defer s.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancel()
+	_, err := s.dohHTTPSContext(ctx, []byte{0x00, 0x01})
+	if err == nil {
+		t.Fatal("expected cancellation error from DoH request")
+	}
+	select {
+	case <-d.canceled:
+	case <-time.After(time.Second):
+		t.Fatal("dispatcher.Dispatch context was not canceled when DoH dial canceled")
 	}
 }

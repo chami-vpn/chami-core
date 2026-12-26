@@ -6,6 +6,7 @@ import (
 	"io"
 	"math/rand"
 	"slices"
+	"sync/atomic"
 
 	"github.com/apernet/quic-go"
 	"github.com/xtls/xray-core/app/policy"
@@ -231,7 +232,7 @@ func (w *UDPWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 type UDPReader struct {
 	reader   io.Reader
 	df       *Defragger
-	firstBuf *buf.Buffer
+	firstBuf atomic.Pointer[buf.Buffer]
 
 	// Last message address and its parsed destination.
 	lastAddr string
@@ -239,6 +240,16 @@ type UDPReader struct {
 
 	packet [1500]byte
 	msg    UDPMessage
+}
+
+func (r *UDPReader) releaseFirstBuf() {
+	if b := r.firstBuf.Swap(nil); b != nil {
+		b.Release()
+	}
+}
+
+func (r *UDPReader) Interrupt() {
+	r.releaseFirstBuf()
 }
 
 func (r *UDPReader) ReadFrom(p []byte) (n int, addr *net.Destination, err error) {
@@ -285,10 +296,8 @@ func (r *UDPReader) ReadFrom(p []byte) (n int, addr *net.Destination, err error)
 }
 
 func (r *UDPReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
-	if r.firstBuf != nil {
-		mb := buf.MultiBuffer{r.firstBuf}
-		r.firstBuf = nil
-		return mb, nil
+	if b := r.firstBuf.Swap(nil); b != nil {
+		return buf.MultiBuffer{b}, nil
 	}
 	b := buf.New()
 	b.Resize(0, buf.Size)

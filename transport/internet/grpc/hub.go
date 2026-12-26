@@ -24,26 +24,34 @@ type Listener struct {
 	listener             net.Listener
 	trustedXForwardedFor []string
 
-	s *grpc.Server
+	s       *grpc.Server
+	stopCtx func() bool
 }
 
 func (l Listener) Tun(server encoding.GRPCService_TunServer) error {
 	tunCtx, cancel := xctx.ContextWithParents(l.ctx, server.Context())
 	defer cancel()
-	l.handler(tunCtx, encoding.NewHunkConn(server, cancel, l.trustedXForwardedFor))
+	conn, finish := encoding.NewServerHunkConn(server, cancel, l.trustedXForwardedFor)
+	l.handler(tunCtx, conn)
 	<-tunCtx.Done()
+	finish()
 	return nil
 }
 
 func (l Listener) TunMulti(server encoding.GRPCService_TunMultiServer) error {
 	tunCtx, cancel := xctx.ContextWithParents(l.ctx, server.Context())
 	defer cancel()
-	l.handler(tunCtx, encoding.NewMultiHunkConn(server, cancel, l.trustedXForwardedFor))
+	conn, finish := encoding.NewServerMultiHunkConn(server, cancel, l.trustedXForwardedFor)
+	l.handler(tunCtx, conn)
 	<-tunCtx.Done()
+	finish()
 	return nil
 }
 
 func (l Listener) Close() error {
+	if l.stopCtx != nil {
+		l.stopCtx()
+	}
 	l.s.Stop()
 	// Serve may not have registered the listener with the server yet.
 	return l.listener.Close()
@@ -93,6 +101,7 @@ func Listen(ctx context.Context, address net.Address, port net.Port, settings *i
 
 	s := grpc.NewServer(options...)
 	listener.s = s
+	listener.stopCtx = context.AfterFunc(ctx, func() { s.Stop() })
 
 	if settings.SocketSettings != nil && settings.SocketSettings.AcceptProxyProtocol {
 		errors.LogWarning(ctx, "accepting PROXY protocol")

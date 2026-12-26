@@ -1,6 +1,8 @@
 package log // import "github.com/xtls/xray-core/common/log"
 
 import (
+	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -56,6 +58,46 @@ var (
 	logHandlerStack []Handler
 )
 
+func sameHandler(a, b Handler) bool {
+	return sameValue(reflect.ValueOf(a), reflect.ValueOf(b))
+}
+
+func sameValue(va, vb reflect.Value) bool {
+	if !va.IsValid() || !vb.IsValid() || va.Type() != vb.Type() {
+		return false
+	}
+	if va.Comparable() && vb.Comparable() {
+		return va.Equal(vb)
+	}
+	switch va.Kind() {
+	case reflect.Func, reflect.Map:
+		return va.IsNil() == vb.IsNil() && va.Pointer() == vb.Pointer()
+	case reflect.Slice:
+		return va.IsNil() == vb.IsNil() && va.Pointer() == vb.Pointer() && va.Len() == vb.Len() && va.Cap() == vb.Cap()
+	case reflect.Interface:
+		if va.IsNil() || vb.IsNil() {
+			return va.IsNil() && vb.IsNil()
+		}
+		return sameValue(va.Elem(), vb.Elem())
+	case reflect.Struct:
+		for i := range va.NumField() {
+			if !sameValue(va.Field(i), vb.Field(i)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Array:
+		for i := range va.Len() {
+			if !sameValue(va.Index(i), vb.Index(i)) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 // RegisterHandler registers a new handler as current log handler.
 func RegisterHandler(handler Handler) {
 	if handler == nil {
@@ -63,8 +105,8 @@ func RegisterHandler(handler Handler) {
 	}
 	logHandlerMu.Lock()
 	for i := len(logHandlerStack) - 1; i >= 0; i-- {
-		if logHandlerStack[i] == handler {
-			logHandlerStack = append(logHandlerStack[:i], logHandlerStack[i+1:]...)
+		if sameHandler(logHandlerStack[i], handler) {
+			logHandlerStack = slices.Delete(logHandlerStack, i, i+1)
 		}
 	}
 	logHandlerStack = append(logHandlerStack, handler)
@@ -81,8 +123,9 @@ func UnregisterHandler(handler Handler) {
 	}
 	logHandlerMu.Lock()
 	for i := len(logHandlerStack) - 1; i >= 0; i-- {
-		if logHandlerStack[i] == handler {
-			logHandlerStack = append(logHandlerStack[:i], logHandlerStack[i+1:]...)
+		if sameHandler(logHandlerStack[i], handler) {
+			logHandlerStack = slices.Delete(logHandlerStack, i, i+1)
+			break
 		}
 	}
 	if n := len(logHandlerStack); n > 0 {

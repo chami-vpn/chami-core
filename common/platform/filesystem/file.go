@@ -98,10 +98,30 @@ func getAssetFileLocation(file string) (string, os.FileInfo, error) {
 }
 
 func ReadCert(file string) ([]byte, error) {
-	if filepath.IsAbs(file) {
-		return ReadFile(file)
+	path := file
+	if !filepath.IsAbs(file) {
+		path = platform.GetCertLocation(file)
 	}
-	return ReadFile(platform.GetCertLocation(file))
+	if fn := customFileReader.Load(); fn == nil || *fn == nil {
+		if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+			return nil, errors.New("certificate path is not a regular file")
+		}
+	}
+	reader, err := currentFileReader()(path)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+
+	const maxCertBytes = 16 << 20 // 16 MiB
+	data, err := io.ReadAll(io.LimitReader(reader, maxCertBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxCertBytes {
+		return nil, errors.New("certificate file exceeds maximum size")
+	}
+	return data, nil
 }
 
 // ResolveLuaFile finds a local .lua script and returns its absolute path.

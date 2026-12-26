@@ -304,12 +304,31 @@ type VisionWriter struct {
 	testseed []uint32
 }
 
+var defaultTestseed = []uint32{900, 500, 900, 256}
+
+func sanitizeTestseed(testseed []uint32) []uint32 {
+	if len(testseed) < 4 || testseed[1] == 0 || testseed[3] == 0 {
+		return defaultTestseed
+	}
+	if testseed[0] <= uint32(buf.Size) && testseed[1] <= uint32(buf.Size) &&
+		testseed[2] <= uint32(buf.Size) && testseed[3] <= uint32(buf.Size) {
+		return testseed
+	}
+	out := make([]uint32, 4)
+	for i := range 4 {
+		v := testseed[i]
+		if v > uint32(buf.Size) {
+			v = uint32(buf.Size)
+		}
+		out[i] = v
+	}
+	return out
+}
+
 func NewVisionWriter(writer buf.Writer, trafficState *TrafficState, isUplink bool, ctx context.Context, conn net.Conn, ob *session.Outbound, testseed []uint32) *VisionWriter {
 	w := make([]byte, len(trafficState.UserUUID))
 	copy(w, trafficState.UserUUID)
-	if len(testseed) < 4 {
-		testseed = []uint32{900, 500, 900, 256}
-	}
+	testseed = sanitizeTestseed(testseed)
 	return &VisionWriter{
 		Writer:            writer,
 		trafficState:      trafficState,
@@ -498,6 +517,7 @@ func ReshapeMultiBuffer(ctx context.Context, buffer buf.MultiBuffer) buf.MultiBu
 
 // XtlsPadding add padding to eliminate length signature during tls handshake
 func XtlsPadding(b *buf.Buffer, command byte, userUUID *[]byte, longPadding bool, ctx context.Context, testseed []uint32) *buf.Buffer {
+	testseed = sanitizeTestseed(testseed)
 	var contentLen int32 = 0
 	var paddingLen int32 = 0
 	if b != nil {
@@ -507,17 +527,26 @@ func XtlsPadding(b *buf.Buffer, command byte, userUUID *[]byte, longPadding bool
 		l, err := rand.Int(rand.Reader, big.NewInt(int64(testseed[1])))
 		if err != nil {
 			errors.LogDebugInner(ctx, err, "failed to generate padding")
+		} else {
+			paddingLen = int32(l.Int64()) + int32(testseed[2]) - contentLen
 		}
-		paddingLen = int32(l.Int64()) + int32(testseed[2]) - contentLen
 	} else {
 		l, err := rand.Int(rand.Reader, big.NewInt(int64(testseed[3])))
 		if err != nil {
 			errors.LogDebugInner(ctx, err, "failed to generate padding")
+		} else {
+			paddingLen = int32(l.Int64())
 		}
-		paddingLen = int32(l.Int64())
 	}
-	if paddingLen > buf.Size-21-contentLen {
-		paddingLen = buf.Size - 21 - contentLen
+	if paddingLen < 0 {
+		paddingLen = 0
+	}
+	if maxPad := buf.Size - 21 - contentLen; paddingLen > maxPad {
+		if maxPad < 0 {
+			paddingLen = 0
+		} else {
+			paddingLen = maxPad
+		}
 	}
 	newbuffer := buf.New()
 	if userUUID != nil {

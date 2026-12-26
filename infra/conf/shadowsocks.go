@@ -66,6 +66,9 @@ func (v *ShadowsocksServerConfig) Build() (proto.Message, error) {
 			config.Users = make([]*protocol.User, len(v.Users))
 			processUser := func(idx int) error {
 				user := v.Users[idx]
+				if user == nil {
+					return errors.New("nil Shadowsocks user config")
+				}
 				account := &shadowsocks.Account{
 					Password:   user.Password,
 					CipherType: cipherFromString(user.Cipher),
@@ -128,6 +131,9 @@ func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
 		return nil, errors.New("shadowsocks 2022 (multi-user): only blake3-aes-*-gcm methods are supported")
 	}
 
+	if v.Users[0] == nil {
+		return nil, errors.New("nil Shadowsocks 2022 user config")
+	}
 	if v.Users[0].Address == nil {
 		config := new(shadowsocks_2022.MultiUserServerConfig)
 		config.Method = v.Cipher
@@ -137,6 +143,9 @@ func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
 		config.Users = make([]*protocol.User, len(v.Users))
 		processUser := func(idx int) error {
 			user := v.Users[idx]
+			if user == nil {
+				return errors.New("nil Shadowsocks 2022 user config")
+			}
 			if user.Cipher != "" {
 				return errors.New("shadowsocks 2022 (multi-user): users must have empty method")
 			}
@@ -161,6 +170,9 @@ func buildShadowsocks2022(v *ShadowsocksServerConfig) (proto.Message, error) {
 	config.Key = v.Password
 	config.Network = v.NetworkList.Build()
 	for _, user := range v.Users {
+		if user == nil {
+			return nil, errors.New("nil Shadowsocks 2022 relay user config")
+		}
 		if user.Cipher != "" {
 			return nil, errors.New("shadowsocks 2022 (relay): users must have empty method")
 		}

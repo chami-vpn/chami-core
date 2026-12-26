@@ -2,6 +2,7 @@ package internet_test
 
 import (
 	"context"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/testing/servers/tcp"
 	. "github.com/xtls/xray-core/transport/internet"
 )
@@ -114,5 +116,25 @@ func TestDialerControllerCleanupPreservesExportedControllers(t *testing.T) {
 	}
 	if !directCalled || managedCalled {
 		t.Fatalf("directCalled=%v managedCalled=%v, want true/false", directCalled, managedCalled)
+	}
+}
+
+func TestDialSystemRejectsDialerProxyCycleAndDepth(t *testing.T) {
+	dest := net.TCPDestination(net.LocalHostIP, 443)
+
+	cycleCtx := session.ContextWithOutbounds(t.Context(), []*session.Outbound{{Tag: "proxy-a"}})
+	_, err := DialSystem(cycleCtx, dest, &SocketConfig{DialerProxy: "proxy-a"})
+	if err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("expected dialerProxy cycle error, got: %v", err)
+	}
+
+	deep := make([]*session.Outbound, 9)
+	for i := range deep {
+		deep[i] = &session.Outbound{Tag: "hop-" + string(rune('a'+i))}
+	}
+	depthCtx := session.ContextWithOutbounds(t.Context(), deep)
+	_, err = DialSystem(depthCtx, dest, &SocketConfig{DialerProxy: "hop-z"})
+	if err == nil || !strings.Contains(err.Error(), "depth") {
+		t.Fatalf("expected dialerProxy depth error, got: %v", err)
 	}
 }

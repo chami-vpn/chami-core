@@ -24,13 +24,14 @@ import (
 )
 
 type client struct {
-	lock       chan struct{}
-	forced     bool
-	dest       net.Destination
-	config     *Config
-	tlsConfig  *gotls.Config
-	finalMask  internet.FinalMask
-	quicParams *internet.QuicParams
+	lock        chan struct{}
+	forced      bool
+	dest        net.Destination
+	config      *Config
+	tlsSettings *tls.Config
+	tlsConfig   *gotls.Config
+	finalMask   internet.FinalMask
+	quicParams  *internet.QuicParams
 
 	current, draining *clientSession
 }
@@ -71,6 +72,16 @@ func (c *clientSession) idle() bool {
 	c.udpSM.RLock()
 	defer c.udpSM.RUnlock()
 	return len(c.udpSM.m) == 0
+}
+
+func (c *client) buildTLSConfig() *gotls.Config {
+	if c.tlsSettings != nil {
+		return c.tlsSettings.GetTLSConfig(tls.WithDestination(c.dest))
+	}
+	if c.tlsConfig != nil {
+		return c.tlsConfig.Clone()
+	}
+	return nil
 }
 
 func (c *client) dial(ctx context.Context) error {
@@ -156,14 +167,18 @@ func (c *client) dial(ctx context.Context) error {
 
 	tr := &quic.Transport{Conn: pktConn, DisableGSO: quicParams.DisableGSO}
 
+	tlsCfg := c.buildTLSConfig()
+
 	if !quicParams.DisableChromeParrot {
 		tr.ConnectionIDGenerator = quic.ZeroLengthConnectionIDGenerator{}
-		c.tlsConfig.GetCertificate = nil
+		if tlsCfg != nil {
+			tlsCfg.GetCertificate = nil
+		}
 	}
 
 	var conn *quic.Conn
 	rt := &http3.Transport{
-		TLSClientConfig: c.tlsConfig,
+		TLSClientConfig: tlsCfg,
 		QUICConfig:      quicConfig,
 		Dial: func(ctx context.Context, _ string, tlsCfg *gotls.Config, cfg *quic.Config) (*quic.Conn, error) {
 			qc, err := tr.DialEarly(ctx, udpAddr, tlsCfg, cfg)
@@ -427,12 +442,12 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 		c = d.clients[dest]
 		if c == nil {
 			c = &client{
-				lock:       make(chan struct{}, 1),
-				dest:       dest,
-				config:     streamSettings.ProtocolSettings.(*Config),
-				tlsConfig:  tlsConfig.GetTLSConfig(tls.WithDestination(dest)),
-				finalMask:  streamSettings.FinalMask,
-				quicParams: streamSettings.QuicParams,
+				lock:        make(chan struct{}, 1),
+				dest:        dest,
+				config:      streamSettings.ProtocolSettings.(*Config),
+				tlsSettings: tlsConfig,
+				finalMask:   streamSettings.FinalMask,
+				quicParams:  streamSettings.QuicParams,
 			}
 			d.clients[dest] = c
 		}

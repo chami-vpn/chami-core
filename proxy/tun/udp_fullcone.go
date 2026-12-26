@@ -2,9 +2,11 @@ package tun
 
 import (
 	"context"
+	stderrors "errors"
 	"io"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/xtls/xray-core/common/buf"
@@ -243,6 +245,10 @@ func (c *udpConn) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		}
 		err := c.handler.writePacket(b.Bytes(), dst, c.src)
 		if err != nil {
+			if stderrors.Is(err, syscall.EAGAIN) || stderrors.Is(err, syscall.ENOBUFS) {
+				b.Release()
+				continue
+			}
 			buf.ReleaseMulti(mb[i:])
 			return err
 		}
@@ -257,6 +263,9 @@ func (c *udpConn) Write(p []byte) (int, error) {
 	// sending packets back mean sending payload with source/destination reversed
 	err := c.handler.writePacket(p, c.dst, c.src)
 	if err != nil {
+		if stderrors.Is(err, syscall.EAGAIN) || stderrors.Is(err, syscall.ENOBUFS) {
+			return len(p), nil
+		}
 		return 0, err
 	}
 

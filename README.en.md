@@ -12,21 +12,21 @@
 
 **ChaMi Core** is a cross-platform Go networking engine forked from [Xray-core](https://github.com/XTLS/Xray-core). Embed it in an application or build the standalone CLI. The fork focuses on per-destination UDP routing, DNS caching and connection recovery.
 
-[**Release 1.2.3**](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.3) includes source code based on [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349)). [Compare with 1.2.2 →](https://github.com/chami-vpn/chami-core/compare/v1.2.2...v1.2.3)
+[**Release 1.2.4**](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.4) includes source code based on [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349)). [Compare with 1.2.3 →](https://github.com/chami-vpn/chami-core/compare/v1.2.3...v1.2.4)
 
-**1.2.3** resolves all findings from the follow-up core audit: self-healing shared TUN UDP mappings on read errors and Windows `WSAECONNRESET`, byte-backed LRU eviction in TUN UDP, LIFO restoration of global `logHandler`/`SystemDialer` (fixing `RestartLogger`), isolation of managed dialer controllers from exported `Controllers`, race-free `ALPNTransport` cancellation and XMUX `Running` accounting, offline `VLESS testpre` demand handling, DNS `serveStale`/DoQ/DoH hardening, and deterministic Linux CI. See the [changelog (RU)](CHANGELOG.md) for details.
+**1.2.4** delivers a comprehensive multi-pass security and stability audit: eliminates nil-deref panics and DoS vectors across `infra/conf` (`PortList`, `SplitHTTP` `sessionIDLength`, `O(V+E)` `dialerProxy` graph validation, `sendThrough` CIDR, `ReadCert`), adds side-effect-free `ValidateJSONConfig` and registry-free `geodata.ValidateIPRules`/`ValidateDomainRules`, hardens VLESS `testpre`, non-blocking TUN `t.raw.Control` + UDP `EAGAIN`/`ENOBUFS` drop, Hysteria2 ECH re-fetch, SplitHTTP HTTP/3 `clientCtx`, mKCP/MASQUE/gRPC buffer ownership, `QUICNameServer` (`DialSystem` + `DialerInterfaceGeneration`), `NewLocalDNSClient` timeout, `TimeoutWrapperReader`, `task.Periodic`, `app/log`/`common/log`, and expands CI with the full `./infra/conf` suite, cross-OS `go vet`, and `freebsd/amd64` builds. See the [changelog (RU)](CHANGELOG.md) for details.
 
 ## Quick start
 
 If your Go project already imports Xray-core, run these commands in the main module directory.
 
 ```sh
-go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.2.3
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.2.4
 go mod tidy
 go list -m github.com/xtls/xray-core
 ```
 
-Look for `=> github.com/chami-vpn/chami-core v1.2.3` in the output. Keep the original `github.com/xtls/xray-core` import path.
+Look for `=> github.com/chami-vpn/chami-core v1.2.4` in the output. Keep the original `github.com/xtls/xray-core` import path.
 
 <details>
 <summary><strong>Upgrading from 1.1.1 · Go API and JSON profiles</strong></summary>
@@ -59,10 +59,10 @@ Use separate outbounds for multiple servers. Standard Xray validation applies af
 
 ## Build the CLI
 
-Release 1.2.3 requires Git and [Go 1.27.5](go.mod). Check out the release and verify its dependencies.
+Release 1.2.4 requires Git and [Go 1.27.5](go.mod). Check out the release and verify its dependencies.
 
 ```sh
-git clone --branch v1.2.3 --depth 1 https://github.com/chami-vpn/chami-core.git
+git clone --branch v1.2.4 --depth 1 https://github.com/chami-vpn/chami-core.git
 cd chami-core
 go mod download
 go mod verify
@@ -101,16 +101,17 @@ Expect `Configuration OK.`. To check your own file, run `./chami-core run -test 
 
 ## Platforms and tests
 
-| Platform | Coverage for 1.2.3 |
+| Platform | Coverage for 1.2.4 |
 | --- | --- |
-| Linux | x86-64 and ARM64 builds; CI `go vet` and `-race` package/end-to-end tests across all modified packages (including `app/dns`, `app/router`, `common/http2`, `splithttp`, `proxy/tun`, `proxy/freedom`, `grpc`, `hysteria`, `kcp`, Vision and Shadowsocks UDP) |
-| macOS | Cross-compilation for x86-64 and ARM64 in CI; local `-race` test runs on macOS ARM64 |
-| Windows | Cross-compilation for x86-64 and ARM64 |
-| Android | Cross-compilation for `android/arm64` (`-checklinkname=0`) in CI; local `libv2ray` race tests and client config validation via `run -test` |
+| Linux | x86-64 and ARM64 builds; CI `go vet` and `-race` package/end-to-end tests across all 39 modified packages (including full `./infra/conf`, `app/dns`, `app/router`, `common/buf`, `common/net`, `common/signal/pubsub`, `common/geodata`, `common/http2`, `splithttp`, `proxy/tun`, `proxy/freedom`, `grpc`, `hysteria`, `kcp`, Vision and Shadowsocks UDP) |
+| macOS | Cross-compilation for x86-64 and ARM64 and cross-OS `go vet` in CI; local `-race` test runs on macOS ARM64 |
+| Windows | Cross-compilation for x86-64 and ARM64 and cross-OS `go vet` in CI |
+| FreeBSD | Cross-compilation for x86-64 and cross-OS `go vet` in CI |
+| Android | Cross-compilation for `android/arm64` (`-checklinkname=0`) and cross-OS `go vet` in CI; local `libv2ray` race tests and 4-ABI `libv2ray.aar` build |
 
 The core handles traffic the OS sends to it. A `direct` rule intentionally bypasses the proxy. On Android, some requests can still go directly to the network after the OS reports a VPN connection and before traffic enters the tunnel. TCP and UDP requests in flight during a server switch may need a retry.
 
-[CI runs](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Local tests (RU)](CONTRIBUTING.md#проверка) · [Release notes](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.3)
+[CI runs](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Local tests (RU)](CONTRIBUTING.md#проверка) · [Release notes](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.4)
 
 ## Contributing
 

@@ -97,9 +97,58 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
 	errors.LogDebug(ctx, "dialing to "+dest.String())
 
 	if dest.Network == net.Network_UDP {
-		destAddr, err := net.ResolveUDPAddr("udp", dest.NetAddr())
-		if err != nil {
-			return nil, err
+		var destAddr *net.UDPAddr
+		if dest.Address.Family().IsIP() {
+			destAddr = &net.UDPAddr{
+				IP:   dest.Address.IP(),
+				Port: int(dest.Port),
+			}
+		} else {
+			var resolvedIP net.IP
+			var resolvedZone string
+			switch {
+			case src != nil && src != net.AnyIP && src.Family().IsIPv4():
+				ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", dest.Address.Domain())
+				if err != nil {
+					return nil, err
+				}
+				if len(ips) > 0 {
+					resolvedIP = ips[0]
+				}
+			case (src != nil && src != net.AnyIP && src.Family().IsIPv6()) || (sockopt != nil && sockopt.V6Only):
+				addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip6", dest.Address.Domain())
+				if err != nil {
+					return nil, err
+				}
+				if len(addrs) > 0 {
+					resolvedIP = net.IP(addrs[0].AsSlice())
+					resolvedZone = addrs[0].Zone()
+				}
+			default:
+				addrs, err := net.DefaultResolver.LookupIPAddr(ctx, dest.Address.Domain())
+				if err != nil {
+					return nil, err
+				}
+				for _, a := range addrs {
+					if a.IP.To4() != nil {
+						resolvedIP = a.IP
+						resolvedZone = a.Zone
+						break
+					}
+				}
+				if resolvedIP == nil && len(addrs) > 0 {
+					resolvedIP = addrs[0].IP
+					resolvedZone = addrs[0].Zone
+				}
+			}
+			if resolvedIP == nil {
+				return nil, errors.New("no IP address resolved for ", dest.Address.Domain())
+			}
+			destAddr = &net.UDPAddr{
+				IP:   resolvedIP,
+				Port: int(dest.Port),
+				Zone: resolvedZone,
+			}
 		}
 		srcAddr := resolveSrcAddr(net.Network_UDP, src)
 		if srcAddr == nil {

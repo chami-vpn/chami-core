@@ -118,6 +118,9 @@ func (c *VLessInboundConfig) Build() (proto.Message, error) {
 	}
 
 	for _, fb := range c.Fallbacks {
+		if fb == nil {
+			return nil, errors.New("nil VLESS fallback config")
+		}
 		var i uint16
 		var s string
 		if err := json.Unmarshal(fb.Dest, &i); err == nil {

@@ -9,6 +9,7 @@ import (
 
 	dns_feature "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -48,14 +49,35 @@ func NewTCPNameServer(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		link, err := dispatcher.Dispatch(toDnsContext(ctx, s.destination.String()), *s.destination)
+		dispatchCtx, dispatchCancel := context.WithCancel(toDnsContext(ctx, s.destination.String()))
+		stopCancel := context.AfterFunc(ctx, dispatchCancel)
+		link, err := dispatcher.Dispatch(dispatchCtx, *s.destination)
 		if err != nil {
+			stopCancel()
+			dispatchCancel()
 			return nil, err
 		}
-
+		if err := ctx.Err(); err != nil {
+			stopCancel()
+			dispatchCancel()
+			_ = common.Close(link.Writer)
+			common.Interrupt(link.Reader)
+			return nil, err
+		}
+		cc := common.ChainedClosable{cancelCloser(func() {
+			stopCancel()
+			dispatchCancel()
+		})}
+		if cw, ok := link.Writer.(common.Closable); ok {
+			cc = append(cc, cw)
+		}
+		if cr, ok := link.Reader.(common.Closable); ok {
+			cc = append(cc, cr)
+		}
 		return cnc.NewConnection(
 			cnc.ConnectionInputMulti(link.Writer),
 			cnc.ConnectionOutputMulti(link.Reader),
+			cnc.ConnectionOnClose(cc),
 		), nil
 	}
 
@@ -71,7 +93,7 @@ func NewTCPLocalNameServer(url *url.URL, disableCache bool, serveStale bool, ser
 	}
 
 	s.dial = func(ctx context.Context) (net.Conn, error) {
-		return internet.DialSystem(ctx, *s.destination, nil)
+		return internet.DialSystem(session.ContextWithOutbounds(ctx, nil), *s.destination, nil)
 	}
 
 	errors.LogInfo(context.Background(), "DNS: created Local TCP client initialized for ", url.String())

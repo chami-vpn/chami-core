@@ -386,6 +386,7 @@ func (l *logLines) Handle(msg log.Message) {
 func TestXDriveHTTP1ALPNWarning(t *testing.T) {
 	var lines logLines
 	log.RegisterHandler(&lines)
+	t.Cleanup(func() { log.UnregisterHandler(&lines) })
 
 	for _, c := range []struct {
 		method, tlsSettings string

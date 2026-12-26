@@ -35,16 +35,25 @@ func NewHunkReadWriter(hc HunkConn, cancel context.CancelFunc) *HunkReaderWriter
 }
 
 func NewHunkConn(hc HunkConn, cancel context.CancelFunc, trustedXForwardedFor []string) net.Conn {
+	conn, _ := NewServerHunkConn(hc, cancel, trustedXForwardedFor)
+	return conn
+}
+
+func NewServerHunkConn(hc HunkConn, cancel context.CancelFunc, trustedXForwardedFor []string) (net.Conn, func()) {
 	rAddr := remoteAddrFromContext(hc.Context(), trustedXForwardedFor)
 	lAddr := localAddrFromContext(hc.Context())
 	wrc := NewHunkReadWriter(hc, cancel)
-	return cnc.NewConnection(
+	conn := cnc.NewConnection(
 		cnc.ConnectionInput(wrc),
 		cnc.ConnectionOutput(wrc),
 		cnc.ConnectionOnClose(wrc),
 		cnc.ConnectionRemoteAddr(rAddr),
 		cnc.ConnectionLocalAddr(lAddr),
 	)
+	return conn, func() {
+		_ = conn.Close()
+		wrc.drainSend()
+	}
 }
 
 func (h *HunkReaderWriter) forceFetch() error {
@@ -89,7 +98,7 @@ func (h *HunkReaderWriter) ReadMultiBuffer() (buf.MultiBuffer, error) {
 		}
 	}
 
-	if len(h.buf) == buf.Size {
+	if h.index == 0 && len(h.buf) == buf.Size {
 		b := h.buf
 		h.index = len(h.buf)
 		return buf.MultiBuffer{buf.NewExisted(b)}, nil
@@ -98,7 +107,12 @@ func (h *HunkReaderWriter) ReadMultiBuffer() (buf.MultiBuffer, error) {
 	b := buf.New()
 	_, err := b.ReadFrom(h)
 	if err != nil {
+		b.Release()
 		return nil, err
+	}
+	if b.IsEmpty() {
+		b.Release()
+		return nil, nil
 	}
 	return buf.MultiBuffer{b}, nil
 }

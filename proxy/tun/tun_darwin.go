@@ -176,7 +176,7 @@ func NewTun(options *Config) (Tun, error) {
 	}
 
 	// macOS: create our own utun interface
-	tunFile, err := open(options.Name)
+	tunFile, fd, err := open(options.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -196,9 +196,9 @@ func NewTun(options *Config) (Tun, error) {
 	return &DarwinTun{
 		tunFile: tunFile,
 		options: options,
-		tunFd:   int(tunFile.Fd()),
+		tunFd:   fd,
 		ownsFd:  true,
-		waitKq:  newWaitKqueue(int(tunFile.Fd())),
+		waitKq:  newWaitKqueue(fd),
 		gateway: gateway,
 	}, nil
 }
@@ -330,11 +330,10 @@ func (t *DarwinTun) Wait() {
 	if t.waitKq != nil {
 		// Persistent kevent failure (not a benign EINTR, and not just
 		// "the 1s timeout elapsed with nothing to read" -- wait() already
-		// returned true for both of those cases above). Stop trusting
-		// this kqueue for the rest of this DarwinTun's lifetime instead of
-		// re-attempting a syscall that's already shown it won't succeed.
+		// returned true for both of those cases above). Close the kqueue
+		// (idempotently via sync.Once, setting atomic closed=true) while
+		// keeping t.waitKq immutable so Close() never races on the pointer.
 		t.waitKq.close()
-		t.waitKq = nil
 	}
 	// Reviewer feedback (XTLS/Xray-core#6580): procyield here is the same
 	// busy-spin this whole change exists to remove, just gated behind an
@@ -346,24 +345,25 @@ func (t *DarwinTun) Wait() {
 	time.Sleep(time.Millisecond)
 }
 
-// open the interface, by creating new utunN if in the system and returning its file descriptor
-func open(name string) (*os.File, error) {
+// open the interface, by creating new utunN if in the system and returning its file and raw fd
+// without calling (*os.File).Fd(), which would revert O_NONBLOCK to blocking mode.
+func open(name string) (*os.File, int, error) {
 	ifIndex := -1
 	_, err := fmt.Sscanf(name, "utun%d", &ifIndex)
 	if err != nil || ifIndex < 0 {
-		return nil, errors.New("interface name must be utunN, where N is a number, e.g. utun9, utun11 and so on")
+		return nil, -1, errors.New("interface name must be utunN, where N is a number, e.g. utun9, utun11 and so on")
 	}
 
 	fd, err := unix.Socket(unix.AF_SYSTEM, unix.SOCK_DGRAM, sysprotoControl)
 	if err != nil {
-		return nil, err
+		return nil, -1, err
 	}
 
 	ctlInfo := &unix.CtlInfo{}
 	copy(ctlInfo.Name[:], utunControlName)
 	if err := unix.IoctlCtlInfo(fd, ctlInfo); err != nil {
 		_ = unix.Close(fd)
-		return nil, err
+		return nil, -1, err
 	}
 
 	sockaddr := &unix.SockaddrCtl{
@@ -372,15 +372,15 @@ func open(name string) (*os.File, error) {
 	}
 	if err := unix.Connect(fd, sockaddr); err != nil {
 		_ = unix.Close(fd)
-		return nil, err
+		return nil, -1, err
 	}
 
 	if err := unix.SetNonblock(fd, true); err != nil {
 		_ = unix.Close(fd)
-		return nil, err
+		return nil, -1, err
 	}
 
-	return os.NewFile(uintptr(fd), name), nil
+	return os.NewFile(uintptr(fd), name), fd, nil
 }
 
 // setup the interface by name

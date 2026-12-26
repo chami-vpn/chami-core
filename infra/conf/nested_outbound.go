@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 func findFieldCI(fields map[string]json.RawMessage, target string) (string, json.RawMessage, bool) {
@@ -16,14 +18,41 @@ func findFieldCI(fields map[string]json.RawMessage, target string) (string, json
 	return "", nil, false
 }
 
+// foldKey matches strings.EqualFold / encoding/json's Unicode simple case folding
+// (including U+017F 'ſ' -> 's' and U+212A 'K' -> 'k') in O(len(s)) time.
+func foldKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < utf8.RuneSelf {
+			if 'A' <= r && r <= 'Z' {
+				r += 'a' - 'A'
+			}
+			b.WriteRune(r)
+			continue
+		}
+		minR := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			if next < minR {
+				minR = next
+			}
+		}
+		if minR < utf8.RuneSelf && 'A' <= minR && minR <= 'Z' {
+			minR += 'a' - 'A'
+		}
+		b.WriteRune(minR)
+	}
+	return b.String()
+}
+
 func hasDuplicateKeyCI(fields map[string]json.RawMessage) (string, bool) {
 	seen := make(map[string]struct{}, len(fields))
 	for k := range fields {
-		lower := strings.ToLower(k)
-		if _, exists := seen[lower]; exists {
+		folded := foldKey(k)
+		if _, exists := seen[folded]; exists {
 			return k, true
 		}
-		seen[lower] = struct{}{}
+		seen[folded] = struct{}{}
 	}
 	return "", false
 }

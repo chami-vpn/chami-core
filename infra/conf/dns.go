@@ -213,30 +213,39 @@ type HostsWrapper struct {
 	Hosts map[string]*HostAddress
 }
 
-func newHostMapping(ha *HostAddress) *dns.Config_HostMapping {
+func newHostMapping(ha *HostAddress) (*dns.Config_HostMapping, error) {
+	if ha == nil {
+		return nil, errors.New("nil DNS host mapping")
+	}
 	if ha.addr != nil {
+		if ha.addr.Address == nil {
+			return nil, errors.New("empty DNS host address")
+		}
 		if ha.addr.Family().IsDomain() {
 			return &dns.Config_HostMapping{
 				ProxiedDomain: ha.addr.Domain(),
-			}
+			}, nil
 		}
 		return &dns.Config_HostMapping{
 			Ip: [][]byte{ha.addr.IP()},
-		}
+		}, nil
 	}
 
 	ips := make([][]byte, 0, len(ha.addrs))
 	for _, addr := range ha.addrs {
+		if addr == nil || addr.Address == nil {
+			return nil, errors.New("empty DNS host address")
+		}
 		if addr.Family().IsDomain() {
 			return &dns.Config_HostMapping{
 				ProxiedDomain: addr.Domain(),
-			}
+			}, nil
 		}
 		ips = append(ips, []byte(addr.IP()))
 	}
 	return &dns.Config_HostMapping{
 		Ip: ips,
-	}
+	}, nil
 }
 
 // MarshalJSON implements encoding/json.Marshaler.MarshalJSON
@@ -259,12 +268,15 @@ func (m *HostsWrapper) UnmarshalJSON(data []byte) error {
 func (m *HostsWrapper) Build() ([]*dns.Config_HostMapping, error) {
 	mappings := make([]*dns.Config_HostMapping, 0, len(m.Hosts))
 	for rule, addrs := range m.Hosts {
-		mapping := newHostMapping(addrs)
-		rule, err := geodata.ParseDomainRule(rule, geodata.Domain_Full)
+		mapping, err := newHostMapping(addrs)
 		if err != nil {
 			return nil, err
 		}
-		mapping.Domain = rule
+		domainRule, err := geodata.ParseDomainRule(rule, geodata.Domain_Full)
+		if err != nil {
+			return nil, err
+		}
+		mapping.Domain = domainRule
 		mappings = append(mappings, mapping)
 	}
 	return mappings, nil
@@ -277,6 +289,9 @@ func (c *DNSConfig) Build() (*dns.Config, error) {
 			return nil, errors.New("DNS script cannot be used with disableFallback, disableFallbackIfMatch or enableParallelQuery")
 		}
 		for i, server := range c.Servers {
+			if server == nil {
+				return nil, errors.New("nil DNS server at index ", i)
+			}
 			if len(server.Domains) > 0 || server.SkipFallback || server.FinalQuery {
 				return nil, errors.New("DNS script cannot be used with domains, skipFallback or finalQuery in server ", i)
 			}
@@ -368,7 +383,10 @@ func (c *DNSConfig) Build() (*dns.Config, error) {
 		return id
 	}
 
-	for _, server := range c.Servers {
+	for i, server := range c.Servers {
+		if server == nil {
+			return nil, errors.New("nil DNS server at index ", i)
+		}
 		ns, err := server.Build()
 		if err != nil {
 			return nil, errors.New("failed to build nameserver").Base(err)

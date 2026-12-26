@@ -2,6 +2,7 @@ package conf
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 
 	"github.com/xtls/xray-core/app/router"
@@ -114,6 +115,9 @@ func (c *RouterConfig) Build() (*router.Config, error) {
 	}
 
 	for _, rawBalancer := range c.Balancers {
+		if rawBalancer == nil {
+			return nil, errors.New("nil balancer config")
+		}
 		balancer, err := rawBalancer.Build()
 		if err != nil {
 			return nil, err
@@ -262,6 +266,11 @@ func parseFieldRule(msg json.RawMessage) (*router.RoutingRule, error) {
 	}
 
 	if len(rawFieldRule.Attributes) > 0 {
+		for _, value := range rawFieldRule.Attributes {
+			if _, err := regexp.Compile(value); err != nil {
+				return nil, errors.New("invalid attribute regexp ", value).Base(err)
+			}
+		}
 		rule.Attributes = rawFieldRule.Attributes
 	}
 

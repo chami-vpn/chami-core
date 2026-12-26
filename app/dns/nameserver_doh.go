@@ -111,27 +111,37 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 				if closed {
 					return nil, context.Canceled
 				}
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
 				dest, err := net.ParseDestination(network + ":" + addr)
 				if err != nil {
 					return nil, err
 				}
 				var conn net.Conn
+				var stopDialCancel func() bool
 				if dispatcher != nil {
 					dnsCtx := toDnsContext(ctx, s.dohURL)
 					if h2c {
 						dnsCtx = session.ContextWithMitmAlpn11(dnsCtx, false) // for insurance
 						dnsCtx = session.ContextWithMitmServerName(dnsCtx, url.Hostname())
 					}
-					link, err := dispatcher.Dispatch(dnsCtx, dest)
+					dispatchCtx, dispatchCancel := context.WithCancel(dnsCtx)
+					stopDialCancel = context.AfterFunc(ctx, dispatchCancel)
+					link, err := dispatcher.Dispatch(dispatchCtx, dest)
 					if err != nil {
+						stopDialCancel()
+						dispatchCancel()
 						return nil, err
 					}
 					if err := ctx.Err(); err != nil {
+						stopDialCancel()
+						dispatchCancel()
 						_ = common.Close(link.Writer)
 						common.Interrupt(link.Reader)
 						return nil, err
 					}
-					cc := common.ChainedClosable{}
+					cc := common.ChainedClosable{cancelCloser(dispatchCancel)}
 					if cw, ok := link.Writer.(common.Closable); ok {
 						cc = append(cc, cw)
 					}
@@ -150,7 +160,7 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 						Status: log.AccessAccepted,
 						Detour: "local",
 					})
-					conn, err = internet.DialSystem(ctx, dest, nil)
+					conn, err = internet.DialSystem(session.ContextWithOutbounds(ctx, nil), dest, nil)
 					if err != nil {
 						return nil, err
 					}
@@ -159,6 +169,9 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 					stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
 					tlsConn, err := tls.ChromeClient(ctx, conn, &gotls.Config{ServerName: url.Hostname()})
 					if !stopClose() {
+						if stopDialCancel != nil {
+							stopDialCancel()
+						}
 						if tlsConn != nil {
 							_ = tlsConn.Close()
 						} else {
@@ -170,10 +183,20 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 						return nil, err
 					}
 					if err != nil {
+						if stopDialCancel != nil {
+							stopDialCancel()
+						}
 						_ = conn.Close()
 						return nil, err
 					}
 					conn = tlsConn
+				}
+				if stopDialCancel != nil && !stopDialCancel() {
+					_ = conn.Close()
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return nil, ctxErr
+					}
+					return nil, context.Canceled
 				}
 				return s.trackConn(conn)
 			},

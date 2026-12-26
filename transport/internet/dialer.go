@@ -163,12 +163,15 @@ func checkAddressPortStrategy(ctx context.Context, dest net.Destination, sockopt
 	if OverrideBy == "srv" {
 		errors.LogDebug(ctx, "query SRV record for "+dest.Address.String())
 		parts := strings.SplitN(dest.Address.String(), ".", 3)
-		if len(parts) != 3 {
+		if len(parts) != 3 || len(parts[0]) < 2 || len(parts[1]) < 2 || parts[0][0] != '_' || parts[1][0] != '_' || len(parts[2]) == 0 {
 			return nil, errors.New("invalid address format", dest.Address.String())
 		}
 		_, srvRecords, err := net.DefaultResolver.LookupSRV(ctx, parts[0][1:], parts[1][1:], parts[2])
 		if err != nil {
 			return nil, errors.New("failed to lookup SRV record").Base(err)
+		}
+		if len(srvRecords) == 0 {
+			return nil, errors.New("empty SRV record for ", dest.Address.String())
 		}
 		errors.LogDebug(ctx, "SRV record: "+fmt.Sprintf("addr=%s, port=%d, priority=%d, weight=%d", srvRecords[0].Target, srvRecords[0].Port, srvRecords[0].Priority, srvRecords[0].Weight))
 		if OverridePort {
@@ -254,6 +257,15 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 	}
 
 	if len(sockopt.DialerProxy) > 0 {
+		const maxDialerProxyDepth = 8
+		if len(outbounds) > maxDialerProxyDepth {
+			return nil, errors.New("dialerProxy chain exceeds maximum depth")
+		}
+		for _, ob := range outbounds {
+			if ob != nil && ob.Tag == sockopt.DialerProxy {
+				return nil, errors.New("dialerProxy cycle detected for outbound ", sockopt.DialerProxy)
+			}
+		}
 		deps := systemDeps.Load()
 		if deps == nil || deps.obm == nil {
 			return nil, errors.New("there is no outbound manager for dialerProxy")
@@ -279,7 +291,7 @@ func InitSystemDialer(dc dns.Client, om outbound.Manager) {
 	entry := &systemDialerDeps{dns: dc, obm: om}
 	for i := len(systemDepsStack) - 1; i >= 0; i-- {
 		if systemDepsStack[i].dns == dc && systemDepsStack[i].obm == om {
-			systemDepsStack = append(systemDepsStack[:i], systemDepsStack[i+1:]...)
+			systemDepsStack = slices.Delete(systemDepsStack, i, i+1)
 		}
 	}
 	systemDepsStack = append(systemDepsStack, entry)
@@ -293,7 +305,7 @@ func ResetSystemDialer(dc dns.Client, om outbound.Manager) {
 	defer systemDepsMu.Unlock()
 	for i := len(systemDepsStack) - 1; i >= 0; i-- {
 		if systemDepsStack[i].dns == dc && systemDepsStack[i].obm == om {
-			systemDepsStack = append(systemDepsStack[:i], systemDepsStack[i+1:]...)
+			systemDepsStack = slices.Delete(systemDepsStack, i, i+1)
 			break
 		}
 	}

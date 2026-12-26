@@ -260,8 +260,11 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 	})
 	errors.LogInfo(ctx, "processing from ", source, " to ", destination)
 
-	// both kinds of connection are buf.Reader and buf.Writer, what they carry is counted on the way
-	reader := &buf.TimeoutWrapperReader{Reader: buf.NewReader(conn), Counter: t.uplinkCounter}
+	// WrapLink adds TimeoutWrapperReader once; count uplink here without double-wrapping.
+	var reader buf.Reader = buf.NewReader(conn)
+	if t.uplinkCounter != nil {
+		reader = &tunStatsReader{reader: reader, counter: t.uplinkCounter}
+	}
 	writer := buf.NewWriter(conn)
 	if destination.Network != net.Network_UDP {
 		writer = &TCPWriter{Writer: writer, Counter: t.downlinkCounter}
@@ -276,6 +279,23 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 	if err := t.dispatcher.DispatchLink(ctx, destination, link); err != nil {
 		errors.LogError(ctx, errors.New("connection closed").Base(err))
 	}
+}
+
+type tunStatsReader struct {
+	reader  buf.Reader
+	counter stats.Counter
+}
+
+func (r *tunStatsReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	mb, err := r.reader.ReadMultiBuffer()
+	if !mb.IsEmpty() {
+		r.counter.Add(int64(mb.Len()))
+	}
+	return mb, err
+}
+
+func (r *tunStatsReader) Interrupt() {
+	common.Interrupt(r.reader)
 }
 
 // Close implements common.Closable.

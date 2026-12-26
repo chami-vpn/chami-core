@@ -97,6 +97,9 @@ func (c *TrojanServerConfig) Build() (proto.Message, error) {
 
 	processClient := func(idx int) error {
 		rawUser := c.Users[idx]
+		if rawUser == nil {
+			return errors.New("nil Trojan user config")
+		}
 
 		config.Users[idx] = &protocol.User{
 			Level: uint32(rawUser.Level),
@@ -112,6 +115,9 @@ func (c *TrojanServerConfig) Build() (proto.Message, error) {
 	}
 
 	for _, fb := range c.Fallbacks {
+		if fb == nil {
+			return nil, errors.New("nil Trojan fallback config")
+		}
 		var i uint16
 		var s string
 		if err := json.Unmarshal(fb.Dest, &i); err == nil {

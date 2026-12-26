@@ -394,7 +394,7 @@ func (c *Connection) writeMultiBufferInternal(reader io.Reader) error {
 	}()
 
 	var b *buf.Buffer
-	defer b.Release()
+	defer func() { b.Release() }()
 
 	for {
 		for {
@@ -462,11 +462,10 @@ func (c *Connection) Close() error {
 		return ErrClosedConnection
 	}
 
-	c.dataInput.Signal()
-	c.dataOutput.Signal()
-
 	switch c.State() {
 	case StateReadyToClose, StateTerminating, StateTerminated:
+		c.dataInput.Signal()
+		c.dataOutput.Signal()
 		return ErrClosedConnection
 	case StateActive:
 		c.SetState(StateReadyToClose)
@@ -475,6 +474,9 @@ func (c *Connection) Close() error {
 	case StatePeerTerminating:
 		c.SetState(StateTerminated)
 	}
+
+	c.dataInput.Signal()
+	c.dataOutput.Signal()
 
 	errors.LogInfo(context.Background(), "#", c.meta.Conversation, " closing connection to ", c.meta.RemoteAddr)
 
@@ -563,8 +565,11 @@ func (c *Connection) Input(segments []Segment) {
 	current := c.Elapsed()
 	atomic.StoreUint32(&c.lastIncomingTime, current)
 
-	for _, seg := range segments {
+	for i, seg := range segments {
 		if seg.Conversation() != c.meta.Conversation {
+			for _, rem := range segments[i:] {
+				rem.Release()
+			}
 			break
 		}
 

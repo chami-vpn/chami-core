@@ -11,6 +11,7 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/protocol/tls/cert"
+	"github.com/xtls/xray-core/transport/internet"
 	. "github.com/xtls/xray-core/transport/internet/tls"
 )
 
@@ -159,5 +160,22 @@ func TestServerCertificateReload(t *testing.T) {
 	}
 	if !bytes.Equal(old.Certificate[0], initial.Certificate) || !bytes.Equal(entry.Certificate, initialPEM) {
 		t.Fatal("reload changed a previously returned handshake certificate or the input configuration")
+	}
+}
+
+func TestECHCacheKeyStableAcrossDistinctSocketConfigs(t *testing.T) {
+	so1 := &internet.SocketConfig{Mark: 42, Interface: "eth0"}
+	so2 := &internet.SocketConfig{Mark: 42, Interface: "eth0"}
+	so3 := &internet.SocketConfig{Mark: 99, Interface: "eth0"}
+
+	k1 := ECHCacheKey("1.1.1.1:53", "example.com", so1)
+	k2 := ECHCacheKey("1.1.1.1:53", "example.com", so2)
+	k3 := ECHCacheKey("1.1.1.1:53", "example.com", so3)
+
+	if k1 != k2 {
+		t.Fatalf("identical SocketConfig pointers produced different keys: %q vs %q", k1, k2)
+	}
+	if k1 == k3 {
+		t.Fatalf("distinct SocketConfig values collided: %q", k1)
 	}
 }

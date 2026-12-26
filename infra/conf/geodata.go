@@ -65,6 +65,9 @@ func (c *GeodataConfig) Build() (proto.Message, error) {
 
 	assets := make([]*geodata.Asset, 0, len(c.Assets))
 	for _, asset := range c.Assets {
+		if asset == nil {
+			return nil, errors.New("nil geodata asset config")
+		}
 		built, err := asset.Build()
 		if err != nil {
 			return nil, err

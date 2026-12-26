@@ -276,7 +276,9 @@ func (d *dialer) createHTTPClient(dest net.Destination, streamSettings *internet
 			QUICConfig:      quicConfig,
 			TLSClientConfig: gotlsConfig,
 			Dial: func(ctx context.Context, addr string, tlsCfg *gotls.Config, cfg *quic.Config) (*quic.Conn, error) {
-				rawConn, err := streamSettings.FinalMask.DialUDP(ctx, dest)
+				dialCtx, cancelDial := xctx.ContextWithParents(ctx, clientCtx)
+				defer cancelDial()
+				rawConn, err := streamSettings.FinalMask.DialUDP(dialCtx, dest)
 				if err != nil {
 					return nil, errors.New("failed to dial to dest").Base(err)
 				}
@@ -289,14 +291,21 @@ func (d *dialer) createHTTPClient(dest net.Destination, streamSettings *internet
 					tlsCfg.GetCertificate = nil
 				}
 
-				conn, err := tr.DialEarly(ctx, udpAddr, tlsCfg, cfg)
+				conn, err := tr.DialEarly(dialCtx, udpAddr, tlsCfg, cfg)
 				if err != nil {
 					// pktConn first: tr.Close() waits for the read from it to return, which with dialerProxy has no deadline
 					pktConn.Close()
 					tr.Close()
 					return nil, err
 				}
-				context.AfterFunc(conn.Context(), func() { pktConn.Close(); tr.Close() })
+				stopConn := context.AfterFunc(clientCtx, func() {
+					_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+				})
+				context.AfterFunc(conn.Context(), func() {
+					stopConn()
+					pktConn.Close()
+					tr.Close()
+				})
 
 				switch quicParams.Congestion {
 				case "reno":
@@ -698,10 +707,11 @@ func (w uploadWriter) Write(b []byte) (int, error) {
 	common.Must2(buffer.Write(b))
 
 	var writed int
-	for _, buff := range buffer.MultiBuffer {
+	for i, buff := range buffer.MultiBuffer {
 		n := int(buff.Len())
 		err := w.WriteMultiBuffer(buf.MultiBuffer{buff})
 		if err != nil {
+			buf.ReleaseMulti(buffer.MultiBuffer[i+1:])
 			return writed, err
 		}
 		writed += n
