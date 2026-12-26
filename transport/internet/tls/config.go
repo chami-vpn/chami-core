@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"math"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -77,8 +78,9 @@ func (c *Config) BuildCertificates() []*tls.Certificate {
 	return certs
 }
 
-func (c *Config) liveCertificates() []*atomic.Pointer[tls.Certificate] {
+func (c *Config) liveCertificates(stop <-chan struct{}) ([]*atomic.Pointer[tls.Certificate], bool) {
 	var certs []*atomic.Pointer[tls.Certificate]
+	started := false
 	for _, entry := range c.Certificate {
 		if entry.Usage != Certificate_ENCIPHERMENT {
 			continue
@@ -90,7 +92,7 @@ func (c *Config) liveCertificates() []*atomic.Pointer[tls.Certificate] {
 		slot := new(atomic.Pointer[tls.Certificate])
 		slot.Store(pair)
 		certs = append(certs, slot)
-		setupOcspTicker(entry, func(current *Certificate, reloaded bool) {
+		if setupOcspTicker(entry, stop, func(current *Certificate, reloaded bool) {
 			next := slot.Load()
 			if reloaded {
 				next = loadKeyPair(current)
@@ -110,18 +112,20 @@ func (c *Config) liveCertificates() []*atomic.Pointer[tls.Certificate] {
 				}
 			}
 			slot.Store(next)
-		})
+		}) {
+			started = true
+		}
 	}
-	return certs
+	return certs, started
 }
 
-func setupOcspTicker(entry *Certificate, callback func(*Certificate, bool)) {
+func setupOcspTicker(entry *Certificate, stop <-chan struct{}, callback func(*Certificate, bool)) bool {
 	if entry.OneTimeLoading {
-		return
+		return false
 	}
 	files := entry.CertificatePath != "" && entry.KeyPath != ""
 	if !files && entry.OcspStapling == 0 {
-		return
+		return false
 	}
 	go func() {
 		interval := entry.OcspStapling
@@ -133,29 +137,35 @@ func setupOcspTicker(entry *Certificate, callback func(*Certificate, bool)) {
 		current := entry
 		for {
 			reloaded := false
+			readFailed := false
 			if files {
 				certPEM, err := filesystem.ReadCert(entry.CertificatePath)
 				if err != nil {
 					errors.LogErrorInner(context.Background(), err, "failed to parse certificate")
-					return
-				}
-				keyPEM, err := filesystem.ReadCert(entry.KeyPath)
-				if err != nil {
-					errors.LogErrorInner(context.Background(), err, "failed to parse key")
-					return
-				}
-				if !bytes.Equal(certPEM, current.Certificate) || !bytes.Equal(keyPEM, current.Key) {
-					current = proto.CloneOf(entry)
-					current.Certificate, current.Key = certPEM, keyPEM
-					reloaded = true
+					readFailed = true
+				} else {
+					keyPEM, err := filesystem.ReadCert(entry.KeyPath)
+					if err != nil {
+						errors.LogErrorInner(context.Background(), err, "failed to parse key")
+						readFailed = true
+					} else if !bytes.Equal(certPEM, current.Certificate) || !bytes.Equal(keyPEM, current.Key) {
+						current = proto.CloneOf(entry)
+						current.Certificate, current.Key = certPEM, keyPEM
+						reloaded = true
+					}
 				}
 			}
-			if reloaded || entry.OcspStapling != 0 {
+			if !readFailed && (reloaded || entry.OcspStapling != 0) {
 				callback(current, reloaded)
 			}
-			<-ticker.C
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
 		}
 	}()
+	return true
 }
 
 func isCertificateExpired(c *tls.Certificate) bool {
@@ -186,21 +196,24 @@ func issueCertificate(rawCA *Certificate, domain string) (*tls.Certificate, erro
 	return &cert, err
 }
 
-func (c *Config) getCustomCA() []*atomic.Pointer[Certificate] {
+func (c *Config) getCustomCA(stop <-chan struct{}) ([]*atomic.Pointer[Certificate], bool) {
 	var certs []*atomic.Pointer[Certificate]
+	started := false
 	for _, entry := range c.Certificate {
 		if entry.Usage == Certificate_AUTHORITY_ISSUE {
 			slot := new(atomic.Pointer[Certificate])
 			slot.Store(entry)
 			certs = append(certs, slot)
-			setupOcspTicker(entry, func(current *Certificate, reloaded bool) {
+			if setupOcspTicker(entry, stop, func(current *Certificate, reloaded bool) {
 				if reloaded {
 					slot.Store(current)
 				}
-			})
+			}) {
+				started = true
+			}
 		}
 	}
-	return certs
+	return certs, started
 }
 
 func getGetCertificateFunc(c *tls.Config, ca []*atomic.Pointer[Certificate]) func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -440,11 +453,18 @@ func (c *Config) GetTLSConfig(opts ...Option) *tls.Config {
 		opt(config)
 	}
 
-	caCerts := c.getCustomCA()
+	stop := make(chan struct{})
+	caCerts, started := c.getCustomCA(stop)
 	if len(caCerts) > 0 {
 		config.GetCertificate = getGetCertificateFunc(config, caCerts)
 	} else {
-		config.GetCertificate = getNewGetCertificateFunc(c.liveCertificates(), c.RejectUnknownSni)
+		var liveStarted bool
+		certs, liveStarted := c.liveCertificates(stop)
+		started = started || liveStarted
+		config.GetCertificate = getNewGetCertificateFunc(certs, c.RejectUnknownSni)
+	}
+	if started {
+		runtime.AddCleanup(config, func(ch chan struct{}) { close(ch) }, stop)
 	}
 
 	if sn := c.parseServerName(); len(sn) > 0 {

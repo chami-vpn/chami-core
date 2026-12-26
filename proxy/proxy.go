@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pires/go-proxyproto"
@@ -94,7 +95,8 @@ type UserManager interface {
 type TrafficState struct {
 	// Both directions inspect the same TLS handshake. Direction-specific
 	// padding and raw I/O are owned by their respective reader or writer.
-	filterMu sync.Mutex
+	filterMu   sync.Mutex
+	filterDone atomic.Bool
 
 	UserUUID               []byte
 	NumberOfPacketToFilter int
@@ -232,6 +234,8 @@ func (w *VisionReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 			newbuffer := XtlsUnpadding(b, w.trafficState, w.isUplink, w.ctx)
 			if newbuffer.Len() > 0 {
 				mb2 = append(mb2, newbuffer)
+			} else if newbuffer != nil {
+				newbuffer.Release()
 			}
 		}
 		buffer = mb2
@@ -350,7 +354,10 @@ func (w *VisionWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		w.directWriteCounter.Add(int64(mb.Len()))
 	}
 
-	decision := w.trafficState.filterTLS(mb, w.ctx)
+	var decision visionDecision
+	if *isPadding || !w.trafficState.filterDone.Load() {
+		decision = w.trafficState.filterTLS(mb, w.ctx)
+	}
 
 	if *isPadding {
 		if len(mb) == 1 && mb[0] == nil {
@@ -618,18 +625,36 @@ type visionDecision struct {
 }
 
 func (s *TrafficState) filteringTLS() bool {
+	if s.filterDone.Load() {
+		return false
+	}
 	s.filterMu.Lock()
 	defer s.filterMu.Unlock()
-	return s.NumberOfPacketToFilter > 0
+	if s.NumberOfPacketToFilter <= 0 {
+		s.filterDone.Store(true)
+		return false
+	}
+	return true
 }
 
 // Use one coherent decision for the entire write, even if the other
 // direction completes the handshake while padding is being constructed.
 func (s *TrafficState) filterTLS(buffer buf.MultiBuffer, ctx context.Context) visionDecision {
+	if s.filterDone.Load() {
+		return visionDecision{
+			remaining:    0,
+			isTLS:        s.IsTLS,
+			tls12OrAbove: s.IsTLS12orAbove,
+			enableXtls:   s.EnableXtls,
+		}
+	}
 	s.filterMu.Lock()
 	defer s.filterMu.Unlock()
 	if s.NumberOfPacketToFilter > 0 {
 		s.filterTLSLocked(buffer, ctx)
+	}
+	if s.NumberOfPacketToFilter <= 0 {
+		s.filterDone.Store(true)
 	}
 	return visionDecision{
 		remaining:    s.NumberOfPacketToFilter,
@@ -641,6 +666,9 @@ func (s *TrafficState) filterTLS(buffer buf.MultiBuffer, ctx context.Context) vi
 
 // XtlsFilterTls updates the shared TLS detection state.
 func XtlsFilterTls(buffer buf.MultiBuffer, trafficState *TrafficState, ctx context.Context) {
+	if trafficState.filterDone.Load() {
+		return
+	}
 	trafficState.filterTLS(buffer, ctx)
 }
 
@@ -658,8 +686,10 @@ func (trafficState *TrafficState) filterTLSLocked(buffer buf.MultiBuffer, ctx co
 				trafficState.IsTLS = true
 				if b.Len() >= 79 && trafficState.RemainingServerHello >= 79 {
 					sessionIdLen := int32(b.Byte(43))
-					cipherSuite := b.BytesRange(43+sessionIdLen+1, 43+sessionIdLen+3)
-					trafficState.Cipher = uint16(cipherSuite[0])<<8 | uint16(cipherSuite[1])
+					if 43+sessionIdLen+3 <= b.Len() {
+						cipherSuite := b.BytesRange(43+sessionIdLen+1, 43+sessionIdLen+3)
+						trafficState.Cipher = uint16(cipherSuite[0])<<8 | uint16(cipherSuite[1])
+					}
 				} else {
 					errors.LogDebug(ctx, "XtlsFilterTls short server hello, tls 1.2 or older? ", b.Len(), " ", trafficState.RemainingServerHello)
 				}

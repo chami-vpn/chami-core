@@ -37,15 +37,20 @@ func (r *retryer) On(method func() error) error {
 		if numErrors == 0 || err.Error() != accumulatedError[numErrors-1].Error() {
 			accumulatedError = append(accumulatedError, err)
 		}
+		if err := r.ctx.Err(); err != nil {
+			return err
+		}
 		delay := r.nextDelay()
 		wait := time.Duration(delay) * time.Millisecond
-		if r.ctx.Done() == nil {
-			time.Sleep(wait)
-		} else {
-			select {
-			case <-r.ctx.Done():
-				return r.ctx.Err()
-			case <-time.After(wait):
+		if wait > 0 {
+			if r.ctx.Done() == nil {
+				time.Sleep(wait)
+			} else {
+				select {
+				case <-r.ctx.Done():
+					return r.ctx.Err()
+				case <-time.After(wait):
+				}
 			}
 		}
 		attempt++
@@ -71,6 +76,9 @@ func ExponentialBackoff(attempts int, delay uint32) Strategy {
 // ExponentialBackoffContext interrupts the delay and stops scheduling attempts
 // when ctx is canceled. The method itself must honor ctx while it runs.
 func ExponentialBackoffContext(ctx context.Context, attempts int, delay uint32) Strategy {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	nextDelay := uint32(0)
 	return &retryer{
 		ctx:          ctx,

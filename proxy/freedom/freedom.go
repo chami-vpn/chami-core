@@ -286,7 +286,13 @@ func (h *Handler) blackhole(ctx context.Context, input buf.Reader, output buf.Wr
 		common.Must2(mbc.Write(rule.reply))
 		output.WriteMultiBuffer(mbc.MultiBuffer)
 		// Sleep a little here to make sure the reply is sent to client.
-		time.Sleep(time.Second)
+		select {
+		case <-ctx.Done():
+			common.Interrupt(input)
+			common.Interrupt(output)
+			return nil
+		case <-time.After(time.Second):
+		}
 	}
 	done := make(chan struct{})
 	go func() { // a DispatchLink inbound's reader ignores Interrupt, so don't wait for this copy
@@ -295,6 +301,9 @@ func (h *Handler) blackhole(ctx context.Context, input buf.Reader, output buf.Wr
 	}()
 	select {
 	case <-done:
+	case <-ctx.Done():
+		common.Interrupt(input)
+		common.Interrupt(output)
 	case <-time.After(delay):
 		common.Interrupt(input)
 		common.Interrupt(output)
@@ -363,7 +372,7 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	var conn stat.Connection
 	var blockedDest *net.Destination
 	var blockedRule *Firewall
-	err := retry.ExponentialBackoff(5, 100).On(func() error {
+	err := retry.ExponentialBackoffContext(ctx, 5, 100).On(func() error {
 		if destination.Address.Family().IsDomain() {
 			if defaultRule != nil || len(h.firewall) > 0 {
 				if strategy := h.resolveStrategy; strategy.HasStrategy() {
@@ -455,6 +464,10 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	plcy := h.policy()
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, plcy.Timeouts.ConnectionIdle)
+	defer func() {
+		timer.SetTimeout(0)
+		cancel()
+	}()
 
 	requestDone := func() error {
 		defer timer.SetTimeout(plcy.Timeouts.DownlinkOnly)

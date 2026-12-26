@@ -73,6 +73,9 @@ func (d *dialer) dialgRPC(ctx context.Context, dest net.Destination) (net.Conn, 
 	if err != nil {
 		return nil, errors.New("Cannot dial gRPC").Base(err)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, errors.New("Cannot dial gRPC").Base(err)
+	}
 	client := encoding.NewGRPCServiceClient(conn)
 	streamCtx, cancel := context.WithCancel(ctx)
 	if grpcSettings.MultiMode {
@@ -102,6 +105,9 @@ func (d *dialer) getGrpcClient(ctx context.Context, dest net.Destination) (*grpc
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := d.ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -233,7 +239,6 @@ func (d *dialer) getGrpcClient(ctx context.Context, dest net.Destination) (*grpc
 		userAgent = ""
 	}
 	setUserAgent(conn, userAgent)
-	conn.Connect()
 	d.clients[dest] = conn
 	return conn, nil
 }

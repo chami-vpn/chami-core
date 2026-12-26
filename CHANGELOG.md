@@ -1,5 +1,19 @@
 # История версий ChaMi Core
 
+## [1.2.2](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.2) · 26 декабря 2026
+
+**ChaMi Core 1.2.2** — комплексный аудит и стабилизация всех компонентов форка поверх Xray-core `v26.12.22` (`cb0b20ee851d7fd68a903756b0c6ae3cd6486349`).
+
+[Все изменения с 1.2.1](https://github.com/chami-vpn/chami-core/compare/v1.2.1...v1.2.2) · [Инструкция по сборке](https://github.com/chami-vpn/chami-core/blob/v1.2.2/README.md) · [English](https://github.com/chami-vpn/chami-core/blob/v1.2.2/README.en.md)
+
+### Что изменилось
+
+- **TUN и общий UDP-маппинг (`proxy/freedom/tun_mapping.go`, `proxy/tun/udp_fullcone.go`, `proxy/tun/tun_android.go`).** Устранён критический баг `net.FilePacketConn`, сбрасывавший `O_NONBLOCK` на общем ядерном сокете и вызывавший вечную конкуренцию `ReadFrom` между 64 потоками — маппинг переведён на единый сокет и одну горутину-демультиплексор с учётом смены интерфейса. В `udp_fullcone.go` введён попоточный лимит очереди (64 пакета), LRU-вытеснение вместо tail-drop и проверка очереди до создания потока. В `tun_android.go` добавлена валидация `fd >= 3`, `F_DUPFD_CLOEXEC` до `SetNonblock` и запрет закрытия дескриптора приложения.
+- **DNS (`app/dns/`).** Ограничено время жизни общего `shared`-контекста (устранён вечный livelock доменов при пересекающихся запросах) и закрыто окно гонки `defer cancel()` в `nameserver_cached.go`. В `DoHNameServer` устранена утечка 8 КиБ буфера на каждом запросе (упаковка через `msg.Pack()`), добавлены сериализация кэша при отмене, закрытие `buf.Link` при отмене `DialTLSContext` и принудительное закрытие активных HTTP/2-соединений в `Close()`. В `QUICNameServer` устранены двойной dial с утечкой `*quic.Conn` и блокировка `Close()` на 16 с. В TCP/QUIC исправлена проверка частичного чтения (`err != nil`), поддержаны ответы > 8 КиБ; в UDP обработаны ошибки `Dispatch`/TC-retry и добавлена защита `HandleResponse`. Ответы `SERVFAIL`/`REFUSED`/`FORMERR` больше не кэшируются на `DefaultTTL`.
+- **XHTTP, `common/http2`, Hysteria2, gRPC, mKCP и TLS.** В XHTTP `packet-up` добавлен учёт активных `PostPacket` при ротации XMUX, освобождение `remainder` при ошибке и отключение 3xx-редиректов; закрытие выведенных XMUX-клиентов вынесено из-под `d.mu`. В `ALPNTransport` отмены одного вызывающего больше не роняют параллельные запросы и не теряют первый сокет. В Hysteria2 `dialer.Dial` привязан к `d.ctx` (без 30-секундной блокировки `dialer.Close()`), а `c.draining` не закрывается до успешной авторизации новой сессии. В gRPC возвращены отложенное подключение (без `conn.Connect()`) и проверки отмены после лока; в mKCP возвращён быстрый выход на истёкшем дедлайне. В `tls/config.go` тикер обновления сертификатов восстанавливается после временной ошибки чтения и останавливается через `runtime.AddCleanup`.
+- **VLESS, Vision, MASQUE, Freedom и жизненный цикл `core`.** В VLESS `testpre` добавлены экспоненциальный backoff, ожидание `preDemand` при оффлайне, wall-clock проверка срока жизни после сна/Doze и закрытие ретраев при `h.Close()`. В MASQUE и Freedom подключён `ExponentialBackoffContext` и `defer timer/cancel`; в `freedom.blackhole()` поддержана отмена контекста. В Vision добавлен lock-free быстрый путь после завершения TLS-инспекции, освобождение пустых буферов `XtlsUnpadding` и проверка границ `sessionIdLen`. Глобальные ссылки `InitSystemDialer`, `common/log.logHandler` и контроллеры TUN очищаются при `Close()`, в `Instance.Start()` добавлена защита от повторного запуска, а в `filesystem` — атомарный `SetFileReader` и symlink-проверка.
+- **Конфигурация, CI и документация.** В `nested_outbound.go` исправлена регистронезависимая проверка дубликатов и поддержка `users: []`/`null` (HTTP/SOCKS), верхнеуровневых `headers` (HTTP) и `experiments` (VMess). CI дополнен `go vet`, всеми 26 изменёнными пакетами (включая `app/dns` и `common/http2`) и сборкой `android/arm64`. Исправлена ссылка на коммит `v26.12.22`.
+
 ## [1.2.1](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.1) · 26 декабря 2026
 
 **ChaMi Core 1.2.1** — сервисный выпуск поверх 1.2.0 (Xray-core `v26.12.22`) с исправлениями отмены запросов и утечек буферов в DNS-клиентах поверх TCP и QUIC.
@@ -13,7 +27,7 @@
 
 ## [1.2.0](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.0) · 26 декабря 2026
 
-**ChaMi Core 1.2.0** обновляет базу до [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee847683e88463e6ff257df8eb8f90f452)), переводит XHTTP/2, DoH и REALITY на внутренний стек `common/http2` с имитацией Chromium и устраняет гонку возврата ошибки при отмене `OpenStream` в XHTTP.
+**ChaMi Core 1.2.0** обновляет базу до [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349)), переводит XHTTP/2, DoH и REALITY на внутренний стек `common/http2` с имитацией Chromium и устраняет гонку возврата ошибки при отмене `OpenStream` в XHTTP.
 
 [Все изменения с 1.1.1](https://github.com/chami-vpn/chami-core/compare/v1.1.1...v1.2.0) · [Инструкция по сборке](https://github.com/chami-vpn/chami-core/blob/v1.2.0/README.md) · [English](https://github.com/chami-vpn/chami-core/blob/v1.2.0/README.en.md)
 
@@ -42,7 +56,7 @@
 **Интеграции на Go.** Путь модуля (`github.com/xtls/xray-core`) и версия Go 1.27.5 сохранены. Если вы используете внутренние пакеты напрямую:
 
 - XHTTP/2, DoH и REALITY перешли с `golang.org/x/net/http2` на внутренний пакет `github.com/xtls/xray-core/common/http2`.
-- У `reality.UConn` удалён метод `SuppressCloseNotify` — `Close()` всегда закрывает базовое соединение без отправки `CloseNotify`.
+- У `reality.UConn` и `tls.UConn` удалён метод `SuppressCloseNotify` — `Close()` всегда закрывает базовое соединение без отправки `CloseNotify`; `tls.GeneraticUClient` заменён на `tls.ChromeClient`.
 
 ### Проверки и ограничения
 

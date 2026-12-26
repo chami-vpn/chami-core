@@ -38,13 +38,14 @@ type Handler struct {
 	stack  Stack
 	tun    Tun
 
-	policyManager   *policy.Instance
-	dispatcher      routing.Dispatcher
-	tag             string
-	sniffingRequest session.SniffingRequest
-	uplinkCounter   stats.Counter
-	downlinkCounter stats.Counter
-	flowAdmission   atomic.Pointer[FlowAdmission]
+	policyManager        *policy.Instance
+	dispatcher           routing.Dispatcher
+	tag                  string
+	sniffingRequest      session.SniffingRequest
+	uplinkCounter        stats.Counter
+	downlinkCounter      stats.Counter
+	flowAdmission        atomic.Pointer[FlowAdmission]
+	unregisterController func()
 }
 
 // SetFlowAdmission sets the admission callback for incoming flows on this TUN handler.
@@ -113,6 +114,14 @@ func (t *Handler) Start() error {
 		return err
 	}
 
+	var unregisterController func()
+	cleanupController := func() {
+		if unregisterController != nil {
+			unregisterController()
+			unregisterController = nil
+		}
+	}
+
 	if t.config.AutoOutboundsInterface != "" {
 		tunIndex, err := tunInterface.Index()
 		if err != nil {
@@ -122,10 +131,11 @@ func (t *Handler) Start() error {
 		if t.config.AutoOutboundsInterface == "auto" {
 			t.config.AutoOutboundsInterface = ""
 		}
-		updater = &InterfaceUpdater{tunIndex: tunIndex, fixedName: t.config.AutoOutboundsInterface}
-		updater.Update()
-		internet.RegisterDialerController(func(network, address string, c syscall.RawConn) error {
-			iface := updater.Get()
+		ifaceUpdater := &InterfaceUpdater{tunIndex: tunIndex, fixedName: t.config.AutoOutboundsInterface}
+		updater = ifaceUpdater
+		ifaceUpdater.Update()
+		unregisterController, _ = internet.RegisterDialerControllerWithCleanup(func(network, address string, c syscall.RawConn) error {
+			iface := ifaceUpdater.Get()
 			if iface == nil {
 				errors.LogInfo(context.Background(), "[tun] falied to set interface > iface == nil")
 				return errors.New("iface not found")
@@ -158,12 +168,14 @@ func (t *Handler) Start() error {
 	}
 	tunStack, err := NewStack(t.ctx, tunStackOptions, t)
 	if err != nil {
+		cleanupController()
 		_ = tunInterface.Close()
 		return err
 	}
 
 	err = tunStack.Start()
 	if err != nil {
+		cleanupController()
 		_ = tunStack.Close()
 		_ = tunInterface.Close()
 		return err
@@ -171,6 +183,7 @@ func (t *Handler) Start() error {
 
 	err = tunInterface.Start()
 	if err != nil {
+		cleanupController()
 		_ = tunStack.Close()
 		_ = tunInterface.Close()
 		return err
@@ -182,12 +195,14 @@ func (t *Handler) Start() error {
 		ConfigureSystemDNS(context.Context, string) error
 	}); ok {
 		if err := c.ConfigureSystemDNS(t.ctx, t.tag); err != nil {
+			cleanupController()
 			_ = tunStack.Close()
 			_ = tunInterface.Close()
 			return errors.New("unable to set the system DNS (remove autoSystemDnsToGateway to run without)").Base(err)
 		}
 	}
 
+	t.unregisterController = unregisterController
 	t.stack = tunStack
 	t.tun = tunInterface
 
@@ -259,6 +274,10 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 func (t *Handler) Close() error {
 	// cancel first so every dispatch in flight unwinds, then close the stack (resets TCP, ends UDP flows)
 	// and the tun
+	if t.unregisterController != nil {
+		t.unregisterController()
+		t.unregisterController = nil
+	}
 	if t.cancel != nil {
 		t.cancel()
 	}

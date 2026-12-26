@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sync"
 
 	dns_feature "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/routing"
@@ -18,7 +19,6 @@ import (
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
-	"github.com/xtls/xray-core/common/protocol/dns"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/transport/internet"
@@ -33,10 +33,55 @@ type DoHNameServer struct {
 	httpClient      *http.Client
 	dohURL          string
 	clientIP        net.IP
+
+	mu     sync.Mutex
+	closed bool
+	conns  map[*dohTrackedConn]struct{}
+}
+
+type dohTrackedConn struct {
+	net.Conn
+	server    *DoHNameServer
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (c *dohTrackedConn) Close() error {
+	c.closeOnce.Do(func() {
+		c.server.mu.Lock()
+		delete(c.server.conns, c)
+		c.server.mu.Unlock()
+		c.closeErr = c.Conn.Close()
+	})
+	return c.closeErr
+}
+
+func (s *DoHNameServer) trackConn(raw net.Conn) (net.Conn, error) {
+	tc := &dohTrackedConn{Conn: raw, server: s}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = raw.Close()
+		return nil, context.Canceled
+	}
+	if s.conns == nil {
+		s.conns = make(map[*dohTrackedConn]struct{})
+	}
+	s.conns[tc] = struct{}{}
+	s.mu.Unlock()
+	return tc, nil
 }
 
 // Close implements common.Closable.
 func (s *DoHNameServer) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	conns := s.conns
+	s.conns = nil
+	s.mu.Unlock()
+	for tc := range conns {
+		_ = tc.Close()
+	}
 	s.httpClient.CloseIdleConnections()
 	return s.cacheController.Close()
 }
@@ -60,6 +105,12 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 			IdleConnTimeout: net.ConnIdleTimeout,
 			ReadIdleTimeout: net.ChromeH2KeepAlivePeriod,
 			DialTLSContext: func(ctx context.Context, network, addr string, cfg *gotls.Config) (net.Conn, error) {
+				s.mu.Lock()
+				closed := s.closed
+				s.mu.Unlock()
+				if closed {
+					return nil, context.Canceled
+				}
 				dest, err := net.ParseDestination(network + ":" + addr)
 				if err != nil {
 					return nil, err
@@ -72,12 +123,12 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 						dnsCtx = session.ContextWithMitmServerName(dnsCtx, url.Hostname())
 					}
 					link, err := dispatcher.Dispatch(dnsCtx, dest)
-					select {
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					default:
-					}
 					if err != nil {
+						return nil, err
+					}
+					if err := ctx.Err(); err != nil {
+						_ = common.Close(link.Writer)
+						common.Interrupt(link.Reader)
 						return nil, err
 					}
 					cc := common.ChainedClosable{}
@@ -105,9 +156,19 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 					}
 				}
 				if !h2c {
-					return tls.ChromeClient(ctx, conn, &gotls.Config{ServerName: url.Hostname()})
+					stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+					tlsConn, err := tls.ChromeClient(ctx, conn, &gotls.Config{ServerName: url.Hostname()})
+					if !stopClose() && err == nil {
+						_ = tlsConn.Close()
+						return nil, ctx.Err()
+					}
+					if err != nil {
+						_ = conn.Close()
+						return nil, err
+					}
+					conn = tlsConn
 				}
-				return conn, nil
+				return s.trackConn(conn)
 			},
 		},
 	}
@@ -176,13 +237,13 @@ func (s *DoHNameServer) sendQuery(ctx context.Context, failures queryErrors, fqd
 			dnsCtx, cancel = context.WithCancel(dnsCtx)
 			defer cancel()
 
-			b, err := dns.PackMessage(r.msg)
+			payload, err := r.msg.Pack()
 			if err != nil {
 				errors.LogErrorInner(ctx, err, "failed to pack dns query for ", fqdn)
 				failures.report(r, err)
 				return
 			}
-			resp, err := s.dohHTTPSContext(dnsCtx, b.Bytes())
+			resp, err := s.dohHTTPSContext(dnsCtx, payload)
 			if err != nil {
 				errors.LogErrorInner(ctx, err, "failed to retrieve response for ", fqdn)
 				failures.report(r, err)
@@ -194,7 +255,12 @@ func (s *DoHNameServer) sendQuery(ctx context.Context, failures queryErrors, fqd
 				failures.report(r, err)
 				return
 			}
-			s.cacheController.updateRecord(r, rec)
+			cache := s.cacheController
+			cache.queryMu.Lock()
+			defer cache.queryMu.Unlock()
+			if dnsCtx.Err() == nil {
+				cache.updateRecord(r, rec)
+			}
 		}(req)
 	}
 }

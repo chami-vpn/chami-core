@@ -21,6 +21,7 @@ type udpFlowKey struct {
 const (
 	maxUDPFlows          = 1024
 	maxUDPFlowsPerSource = 64
+	maxUDPQueuePerFlow   = 64
 	maxQueuedUDPBytes    = 8 * 1024 * 1024
 )
 
@@ -30,6 +31,7 @@ type udpConnectionHandler struct {
 	udpConns           map[udpFlowKey]*udpConn
 	flowsBySource      map[net.Destination]int
 	queuedBytes        atomic.Int64
+	activitySeq        atomic.Int64
 	routeByDestination bool
 
 	handleConnection func(conn net.Conn, dest net.Destination)
@@ -47,6 +49,31 @@ func newUdpConnectionHandler(handleConnection func(conn net.Conn, dest net.Desti
 	return handler
 }
 
+func (u *udpConnectionHandler) evictLRULocked(onlySource *net.Destination) *udpConn {
+	var victimKey udpFlowKey
+	var victim *udpConn
+	for key, c := range u.udpConns {
+		if onlySource != nil && c.src != *onlySource {
+			continue
+		}
+		if victim == nil || c.lastActive.Load() < victim.lastActive.Load() {
+			victimKey = key
+			victim = c
+		}
+	}
+	if victim == nil {
+		return nil
+	}
+	delete(u.udpConns, victimKey)
+	if u.flowsBySource[victim.src] <= 1 {
+		delete(u.flowsBySource, victim.src)
+	} else {
+		u.flowsBySource[victim.src]--
+	}
+	victim.queue.discard()
+	return victim
+}
+
 // HandlePacket handles UDP packets coming from tun, to forward to the dispatcher
 // Each destination is dispatched separately so it is covered by its own routing decision.
 func (u *udpConnectionHandler) HandlePacket(src net.Destination, dst net.Destination, data *buf.Buffer) {
@@ -56,6 +83,7 @@ func (u *udpConnectionHandler) HandlePacket(src net.Destination, dst net.Destina
 	u.RLock()
 	conn, found := u.udpConns[key]
 	if found {
+		conn.lastActive.Store(u.activitySeq.Add(1))
 		if !conn.queue.push(data) {
 			errors.LogDebug(context.Background(), "drop udp with size ", data.Len(), " to ", dst.NetAddr(), " original ", conn.dst.NetAddr(), " > queue full")
 			data.Release()
@@ -74,21 +102,50 @@ func (u *udpConnectionHandler) HandlePacket(src net.Destination, dst net.Destina
 
 	conn, found = u.udpConns[key]
 	if !found {
-		if u.routeByDestination && (len(u.udpConns) >= maxUDPFlows || u.flowsBySource[src] >= maxUDPFlowsPerSource) {
+		limit := udpQueueLimit
+		if u.routeByDestination {
+			limit = maxUDPQueuePerFlow
+		}
+		queue := newPacketQueue(limit)
+		if u.routeByDestination {
+			queue.totalBytes = &u.queuedBytes
+			if !queue.push(data) {
+				// Evict an LRU flow only if we are at a flow budget or eviction
+				// actually frees queued bytes for this packet.
+				needSourceEvict := u.flowsBySource[src] >= maxUDPFlowsPerSource
+				needGlobalEvict := len(u.udpConns) >= maxUDPFlows
+				if needSourceEvict {
+					u.evictLRULocked(&src)
+				} else if needGlobalEvict {
+					u.evictLRULocked(nil)
+				}
+				if !queue.push(data) {
+					errors.LogDebug(context.Background(), "drop udp with size ", data.Len(), " to ", dst.NetAddr(), " > queue full 2")
+					data.Release()
+					return
+				}
+			} else {
+				if u.flowsBySource[src] >= maxUDPFlowsPerSource {
+					u.evictLRULocked(&src)
+				} else if len(u.udpConns) >= maxUDPFlows {
+					u.evictLRULocked(nil)
+				}
+			}
+			u.flowsBySource[src]++
+		} else if !queue.push(data) {
+			errors.LogDebug(context.Background(), "drop udp with size ", data.Len(), " to ", dst.NetAddr(), " > queue full 2")
 			data.Release()
 			return
 		}
-		queue := newPacketQueue(udpQueueLimit)
-		if u.routeByDestination {
-			u.flowsBySource[src]++
-			queue.totalBytes = &u.queuedBytes
-		}
 		conn = &udpConn{handler: u, queue: queue, src: src, dst: dst}
+		conn.lastActive.Store(u.activitySeq.Add(1))
 		u.udpConns[key] = conn
 
 		go u.handleConnection(conn, dst)
+		return
 	}
 
+	conn.lastActive.Store(u.activitySeq.Add(1))
 	// queue the packet for the reader of the connection, or discard it
 	if !conn.queue.push(data) {
 		errors.LogDebug(context.Background(), "drop udp with size ", data.Len(), " to ", dst.NetAddr(), " original ", conn.dst.NetAddr(), " > queue full 2")
@@ -109,14 +166,12 @@ func (u *udpConnectionHandler) connectionFinished(conn *udpConn) {
 	key := u.flowKey(conn.src, conn.dst)
 	if u.udpConns[key] == conn {
 		delete(u.udpConns, key)
-		if !u.routeByDestination {
-			conn.queue.close()
-			return
-		}
-		if u.flowsBySource[conn.src] <= 1 {
-			delete(u.flowsBySource, conn.src)
-		} else {
-			u.flowsBySource[conn.src]--
+		if u.routeByDestination {
+			if u.flowsBySource[conn.src] <= 1 {
+				delete(u.flowsBySource, conn.src)
+			} else {
+				u.flowsBySource[conn.src]--
+			}
 		}
 		conn.queue.discard()
 	}
@@ -137,9 +192,10 @@ func (u *udpConnectionHandler) close() {
 type udpConn struct {
 	handler *udpConnectionHandler
 
-	queue *packetQueue
-	src   net.Destination
-	dst   net.Destination
+	queue      *packetQueue
+	src        net.Destination
+	dst        net.Destination
+	lastActive atomic.Int64
 }
 
 func (c *udpConn) ReadMultiBuffer() (buf.MultiBuffer, error) {
@@ -165,6 +221,7 @@ func (c *udpConn) Read(p []byte) (int, error) {
 }
 
 func (c *udpConn) WriteMultiBuffer(mb buf.MultiBuffer) error {
+	c.lastActive.Store(c.handler.activitySeq.Add(1))
 	for i, b := range mb {
 		dst := c.dst
 		if b.UDP != nil {
@@ -186,6 +243,7 @@ func (c *udpConn) WriteMultiBuffer(mb buf.MultiBuffer) error {
 
 // Write returning packets back
 func (c *udpConn) Write(p []byte) (int, error) {
+	c.lastActive.Store(c.handler.activitySeq.Add(1))
 	// sending packets back mean sending payload with source/destination reversed
 	err := c.handler.writePacket(p, c.dst, c.src)
 	if err != nil {

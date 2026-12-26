@@ -13,25 +13,38 @@
 
 Для детектора гонок нужны поддерживаемая платформа, компилятор C и доступ к локальным сокетам. Запускайте команды в каталоге ядра с версией Go из [go.mod](go.mod).
 
-### Транспорты и маршрутизация
+### Транспорты, прокси, маршрутизация и ядро
 
 ```sh
 go mod download
 go mod verify
-go test -mod=readonly -race -count=1 ./transport/internet/splithttp \
-  ./transport/internet/grpc/... ./proxy/vless/outbound ./proxy/tun \
-  ./proxy/hysteria ./transport/internet/hysteria ./transport/internet/reality \
-  ./transport/internet/raw ./transport/internet/tls ./common/signal ./common/http2
+go vet -mod=readonly ./common/net/cnc ./common/retry ./common/session ./common/signal ./common/task \
+  ./common/http2 ./common/log ./common/platform/filesystem ./core ./core/runtime \
+  ./app/dispatcher ./app/dns ./app/log ./app/router ./infra/conf \
+  ./proxy ./proxy/freedom ./proxy/hysteria ./proxy/masque ./proxy/tun ./proxy/vless/outbound \
+  ./transport/internet ./transport/internet/grpc/... ./transport/internet/hysteria \
+  ./transport/internet/kcp ./transport/internet/raw ./transport/internet/reality \
+  ./transport/internet/splithttp ./transport/internet/tls ./transport/internet/xdrive
+go test -mod=readonly -race -count=1 ./common/net/cnc ./common/retry ./common/signal ./common/task \
+  ./common/http2 ./common/log ./common/platform/filesystem ./core ./core/runtime \
+  ./app/proxyman/outbound ./app/dispatcher ./app/log \
+  ./proxy ./proxy/shadowsocks ./proxy/freedom ./proxy/tun ./proxy/hysteria ./proxy/masque ./proxy/vless/outbound \
+  ./transport/internet ./transport/internet/grpc/... ./transport/internet/hysteria ./transport/internet/kcp \
+  ./transport/internet/reality ./transport/internet/raw ./transport/internet/splithttp \
+  ./transport/internet/tls ./transport/internet/xdrive
 ```
 
 ### Кэш DNS и совместимость профилей
 
-Эта выборка проверяет частичный сбой A/AAAA, срок хранения отрицательных ответов, повторный поиск адреса и преобразование вложенных настроек.
+Эта выборка проверяет частичный сбой A/AAAA, срок хранения отрицательных ответов и ошибок, отмену запросов, обрезанные ответы и преобразование вложенных настроек.
 
 ```sh
 go test -mod=readonly -race -count=1 \
-  -run '^Test(PartialDNSFailure|NegativeCache|ChaMiOutboundCompatibility|ChaMiInvalidNestedOutbound)' \
-  ./app/dns ./infra/conf
+  -run '^Test(PartialDNSFailure|NegativeCache|QueryWaiters|TCPLastWaiterClosesSocket|TCPTruncatedReplyRejected|SERVFAILNotCached|SharedQueryBoundedTimeout)' \
+  ./app/dns
+go test -mod=readonly -race -count=1 \
+  -run '^Test(ChaMiOutboundCompatibility|ChaMiInvalidNestedOutbound|HysteriaClientAddress|XHTTPPostSizeAndCongestion)$' \
+  ./infra/conf
 ```
 
 ### Проверка в приложении
@@ -55,7 +68,7 @@ go list -modfile=local.mod -m github.com/xtls/xray-core
 
 ## Автоматические проверки
 
-[ChaMi Core CI](.github/workflows/core-ci.yml) запускается при отправке коммитов в `main` и для pull request в эту ветку. Восемь заданий проверяют сборку для Windows, macOS и Linux на двух архитектурах и запускают выбранные тесты с `-race` на Linux и macOS.
+[ChaMi Core CI](.github/workflows/core-ci.yml) запускается при отправке коммитов в `main` и для pull request в эту ветку. Девять заданий проверяют сборку для Windows, macOS, Linux (`amd64`/`arm64`) и Android (`arm64`), а также запускают `go vet` и пакетные/сквозные тесты с `-race` на Linux и macOS.
 
 В [истории запусков для main](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) найдите свой коммит по SHA. При следующем пуше GitHub отменяет незавершённую проверку той же ветки и начинает новую.
 

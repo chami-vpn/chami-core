@@ -298,6 +298,13 @@ func (d *ioDeadline) set(t time.Time) {
 }
 
 func (d *ioDeadline) wait(ready <-chan struct{}) error {
+	d.mu.Lock()
+	at := d.at
+	d.mu.Unlock()
+	if !at.IsZero() && !at.After(time.Now()) {
+		return ErrIOTimeout
+	}
+
 	for i := 0; i < 16; i++ {
 		select {
 		case <-ready:

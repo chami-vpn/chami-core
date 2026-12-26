@@ -118,6 +118,10 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	sessionPolicy := c.policyManager.ForLevel(0)
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
+	defer func() {
+		timer.SetTimeout(0)
+		cancel()
+	}()
 
 	var reader buf.Reader
 	var writer buf.Writer
@@ -240,7 +244,7 @@ func (c *Client) establish(ctx context.Context) (*tunnel, error) {
 	defer context.AfterFunc(c.ctx, cancel)()
 	var conn stat.Connection
 	var dialErr error
-	if err := retry.ExponentialBackoff(5, 100).On(func() error {
+	if err := retry.ExponentialBackoffContext(ctx, 5, 100).On(func() error {
 		if err := ctx.Err(); err != nil {
 			dialErr = err
 			return nil

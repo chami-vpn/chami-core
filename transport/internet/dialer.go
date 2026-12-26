@@ -54,23 +54,27 @@ func DestIpAddress() net.IP {
 	return effectiveSystemDialer.DestIpAddress()
 }
 
-var (
-	dnsClient dns.Client
-	obm       outbound.Manager
-)
+type systemDialerDeps struct {
+	dns dns.Client
+	obm outbound.Manager
+}
+
+var systemDeps atomic.Pointer[systemDialerDeps]
 
 func LookupForIP(ctx context.Context, domain string, strategy DomainStrategy, localAddr net.Address) ([]net.IP, error) {
-	if dnsClient == nil {
+	deps := systemDeps.Load()
+	if deps == nil || deps.dns == nil {
 		return nil, errors.New("DNS client not initialized")
 	}
+	dc := deps.dns
 
-	ips, _, err := dnsClient.LookupIP(ctx, domain, dns.IPOption{
+	ips, _, err := dc.LookupIP(ctx, domain, dns.IPOption{
 		IPv4Enable: (localAddr == nil && strategy.PreferIP4()) || (localAddr != nil && localAddr.Family().IsIPv4() && (strategy.PreferIP4() || strategy.FallbackIP4())),
 		IPv6Enable: (localAddr == nil && strategy.PreferIP6()) || (localAddr != nil && localAddr.Family().IsIPv6() && (strategy.PreferIP6() || strategy.FallbackIP6())),
 	})
 	{ // Resolve fallback
 		if (len(ips) == 0 || err != nil) && strategy.HasFallback() && localAddr == nil {
-			ips, _, err = dnsClient.LookupIP(ctx, domain, dns.IPOption{
+			ips, _, err = dc.LookupIP(ctx, domain, dns.IPOption{
 				IPv4Enable: strategy.FallbackIP4(),
 				IPv6Enable: strategy.FallbackIP6(),
 			})
@@ -245,10 +249,11 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 	}
 
 	if len(sockopt.DialerProxy) > 0 {
-		if obm == nil {
+		deps := systemDeps.Load()
+		if deps == nil || deps.obm == nil {
 			return nil, errors.New("there is no outbound manager for dialerProxy")
 		}
-		h := obm.GetHandler(sockopt.DialerProxy)
+		h := deps.obm.GetHandler(sockopt.DialerProxy)
 		if h == nil {
 			return nil, errors.New("there is no outbound handler for dialerProxy")
 		}
@@ -259,8 +264,25 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 }
 
 func InitSystemDialer(dc dns.Client, om outbound.Manager) {
-	dnsClient = dc
-	obm = om
+	if dc == nil && om == nil {
+		systemDeps.Store(nil)
+		return
+	}
+	systemDeps.Store(&systemDialerDeps{dns: dc, obm: om})
+}
+
+// ResetSystemDialer clears global references only if they still belong to the
+// closing instance, avoiding stale memory retention without clobbering a newer instance.
+func ResetSystemDialer(dc dns.Client, om outbound.Manager) {
+	for {
+		cur := systemDeps.Load()
+		if cur == nil || cur.dns != dc || cur.obm != om {
+			return
+		}
+		if systemDeps.CompareAndSwap(cur, nil) {
+			return
+		}
+	}
 }
 
 var skippedDNSServers atomic.Pointer[[]netip.Addr]

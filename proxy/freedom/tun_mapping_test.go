@@ -10,6 +10,7 @@ import (
 
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 func TestTUNSharedMapping(t *testing.T) {
@@ -80,5 +81,64 @@ func TestTUNSharedMapping(t *testing.T) {
 	closeB()
 	if len(pool.entries) != 0 {
 		t.Fatal("orphaned UDP mapping")
+	}
+}
+
+func TestTUNSharedMappingDemuxAndInterfaceGen(t *testing.T) {
+	listen := func() *net.UDPConn {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	var pool udpMappings
+	in := session.Inbound{Source: xnet.UDPDestination(xnet.LocalHostIP, 4100), TUNScope: new(byte)}
+	rule := new(byte)
+	peerA, peerB := listen(), listen()
+	open := func(dest *net.UDPConn) (*xnet.PacketConnWrapper, func()) {
+		p := &xnet.PacketConnWrapper{PacketConn: listen(), Dest: dest.LocalAddr()}
+		out := session.Outbound{Target: xnet.DestinationFromAddr(dest.LocalAddr()), FixedUDPRoute: rule}
+		release := pool.join(p, &in, &out)
+		if release == nil {
+			t.Fatal("could not join UDP mapping")
+		}
+		return p, func() { p.Close(); release() }
+	}
+	flowA, closeA := open(peerA)
+	defer closeA()
+	flowB, closeB := open(peerB)
+	defer closeB()
+
+	if _, err := flowB.Write([]byte("pingB")); err != nil {
+		t.Fatal(err)
+	}
+	var buf [32]byte
+	peerB.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, srcAddr, err := peerB.ReadFromUDP(buf[:])
+	if err != nil || string(buf[:n]) != "pingB" {
+		t.Fatalf("peerB read: %v", err)
+	}
+	// Reply from peerB must go exclusively to flowB and never wake idle flowA.
+	if _, err := peerB.WriteToUDP([]byte("pongB"), srcAddr); err != nil {
+		t.Fatal(err)
+	}
+	flowB.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err = flowB.ReadFrom(buf[:])
+	if err != nil || string(buf[:n]) != "pongB" {
+		t.Fatalf("flowB missed its reply: %v", err)
+	}
+	flowA.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+	if _, _, err := flowA.ReadFrom(buf[:]); err == nil {
+		t.Fatal("idle flowA received reply belonging to peerB")
+	}
+
+	// Interface generation bump must prevent pinning new flows onto the old mapping.
+	internet.BumpDialerInterfaceGeneration()
+	flowC, closeC := open(peerB)
+	defer closeC()
+	if flowC.LocalAddr().String() == flowB.LocalAddr().String() {
+		t.Fatal("interface change reused stale UDP mapping")
 	}
 }

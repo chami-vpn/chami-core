@@ -2,6 +2,7 @@ package dns
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 
 	wire "github.com/miekg/dns"
 	dns "github.com/xtls/xray-core/app/dns/types"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func tcpTestResolver(t *testing.T) (*TCPNameServer, <-chan *wire.Conn) {
@@ -101,4 +103,75 @@ func TestTCPLastWaiterClosesSocket(t *testing.T) {
 	if _, e := peer.Read(make([]byte, 1)); !errors.Is(e, io.EOF) {
 		t.Fatalf("DNS socket still open: %v", e)
 	}
+}
+
+func TestTCPTruncatedReplyRejected(t *testing.T) {
+	cache := NewCacheController("local", false, false, 0)
+	defer cache.cacheCleanup.Close()
+	s := &TCPNameServer{cacheController: cache, dial: func(ctx context.Context) (net.Conn, error) {
+		c, p := net.Pipe()
+		go func() {
+			defer p.Close()
+			p.SetDeadline(time.Now().Add(2 * time.Second))
+			wc := &wire.Conn{Conn: p}
+			q, err := wc.ReadMsg()
+			if err != nil {
+				return
+			}
+			reply := new(wire.Msg).SetReply(q)
+			packed, err := reply.Pack()
+			if err != nil {
+				return
+			}
+			// Advertise a longer body than we send, then close mid-payload.
+			var hdr [2]byte
+			binary.BigEndian.PutUint16(hdr[:], uint16(len(packed)+40))
+			_, _ = p.Write(hdr[:])
+			_, _ = p.Write(packed)
+		}()
+		return c, nil
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, _, err := s.QueryIP(ctx, "truncated.invalid", dns.IPOption{IPv4Enable: true}); err == nil || errors.Is(err, dns.ErrEmptyResponse) {
+		t.Fatalf("truncated TCP reply was not rejected as transport error: %v", err)
+	}
+	if rec := cache.findRecords("truncated.invalid."); rec != nil {
+		t.Fatalf("truncated TCP reply polluted cache: %+v", rec)
+	}
+}
+
+func TestSERVFAILNotCached(t *testing.T) {
+	for _, code := range []dnsmessage.RCode{dnsmessage.RCodeServerFailure, dnsmessage.RCodeRefused, dnsmessage.RCodeFormatError} {
+		m := negativeReply(code, 0, 0, false)
+		rec := parseTestReply(t, m)
+		if _, ttl, err := rec.getIPs(); ttl > 0 || dns.RCodeFromError(err) != uint16(code) {
+			t.Fatalf("%s cached with ttl=%d err=%v", code, ttl, err)
+		}
+		cache := NewCacheController("test", false, false, 0)
+		defer cache.cacheCleanup.Close()
+		cache.updateRecord(&dnsRequest{domain: "fail.example.", reqType: dnsmessage.TypeA, start: time.Now()}, rec)
+		if stored := cache.findRecords("fail.example."); stored != nil {
+			t.Fatalf("%s retained in cache: %+v", code, stored)
+		}
+	}
+}
+
+func TestSharedQueryBoundedTimeout(t *testing.T) {
+	cache := NewCacheController("local", false, false, 0)
+	defer cache.cacheCleanup.Close()
+	r := &waitingResolver{cache: cache, started: make(chan context.Context, 1)}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := queryIP(ctx, r, "bounded.invalid", dns.IPOption{IPv4Enable: true})
+		done <- err
+	}()
+	upstream := <-r.started
+	deadline, ok := upstream.Deadline()
+	if !ok || time.Until(deadline) > 10*time.Second {
+		t.Fatalf("shared query context missing bounded deadline: ok=%v until=%v", ok, time.Until(deadline))
+	}
+	cancel()
+	<-done
 }

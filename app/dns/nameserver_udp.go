@@ -165,6 +165,9 @@ func (s *ClassicNameServer) HandleResponse(ctx context.Context, packet *udp_prot
 
 	// if truncated, retry with EDNS0 option(udp payload size: 1350)
 	if ipRec.RawHeader.Truncated {
+		if req.ctx.Err() != nil {
+			return
+		}
 		// if already has EDNS0 option, no need to retry
 		if len(req.msg.Additionals) == 0 {
 			// copy necessary meta data from original request
@@ -177,14 +180,26 @@ func (s *ClassicNameServer) HandleResponse(ctx context.Context, packet *udp_prot
 			newMsg.Additionals = append(newMsg.Additionals, *opt)
 			newMsg.ID = s.newReqID()
 			newReq.msg = &newMsg
+			b, err := dns.PackMessage(newReq.msg)
+			if err != nil {
+				errors.LogErrorInner(ctx, err, s.Name(), " failed to pack truncated DNS retry")
+				return
+			}
 			s.addPendingRequest(&newReq)
-			b, _ := dns.PackMessage(newReq.msg)
-			s.udpServer.Dispatch(toDnsContext(newReq.ctx, s.address.String()), *s.address, b)
+			if err := s.udpServer.Dispatch(toDnsContext(newReq.ctx, s.address.String()), *s.address, b); err != nil {
+				s.removePendingRequest(&newReq)
+				errors.LogErrorInner(ctx, err, s.Name(), " failed to dispatch truncated DNS retry")
+			}
 			return
 		}
 	}
 
-	s.cacheController.updateRecord(&req.dnsRequest, ipRec)
+	cache := s.cacheController
+	cache.queryMu.Lock()
+	defer cache.queryMu.Unlock()
+	if req.ctx.Err() == nil {
+		cache.updateRecord(&req.dnsRequest, ipRec)
+	}
 }
 
 func (s *ClassicNameServer) newReqID() uint16 {
@@ -198,6 +213,14 @@ func (s *ClassicNameServer) addPendingRequest(req *udpDnsRequest) {
 	s.requests[id] = req
 	s.Unlock()
 	common.Must(s.requestsCleanup.Start())
+}
+
+func (s *ClassicNameServer) removePendingRequest(req *udpDnsRequest) {
+	s.Lock()
+	if s.requests[req.msg.ID] == req {
+		delete(s.requests, req.msg.ID)
+	}
+	s.Unlock()
 }
 
 // getCacheController implements CachedNameserver.
@@ -228,7 +251,11 @@ func (s *ClassicNameServer) sendQuery(ctx context.Context, failures queryErrors,
 			continue
 		}
 		s.addPendingRequest(udpReq)
-		s.udpServer.Dispatch(toDnsContext(ctx, s.address.String()), *s.address, b)
+		if err := s.udpServer.Dispatch(toDnsContext(ctx, s.address.String()), *s.address, b); err != nil {
+			s.removePendingRequest(udpReq)
+			errors.LogErrorInner(ctx, err, "failed to dispatch dns query")
+			failures.report(req, err)
+		}
 	}
 }
 

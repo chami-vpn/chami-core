@@ -32,6 +32,8 @@ type QUICNameServer struct {
 	cacheController *CacheController
 	destination     *net.Destination
 	connection      *quic.Conn
+	dialing         chan struct{}
+	closeCh         chan struct{}
 	closed          bool
 	clientIP        net.IP
 }
@@ -39,7 +41,11 @@ type QUICNameServer struct {
 // Close implements common.Closable.
 func (s *QUICNameServer) Close() error {
 	s.Lock()
+	alreadyClosed := s.closed
 	s.closed = true
+	if !alreadyClosed && s.closeCh != nil {
+		close(s.closeCh)
+	}
 	conn := s.connection
 	s.connection = nil
 	s.Unlock()
@@ -64,6 +70,7 @@ func NewQUICNameServer(url *url.URL, disableCache bool, serveStale bool, serveEx
 	s := &QUICNameServer{
 		cacheController: NewCacheController(url.String(), disableCache, serveStale, serveExpiredTTL),
 		destination:     &dest,
+		closeCh:         make(chan struct{}),
 		clientIP:        clientIP,
 	}
 
@@ -171,8 +178,7 @@ func (s *QUICNameServer) sendQuery(ctx context.Context, failures queryErrors, fq
 
 			respBuf := buf.New()
 			defer respBuf.Release()
-			n, err := respBuf.ReadFullFrom(conn, 2)
-			if err != nil && n == 0 {
+			if _, err = respBuf.ReadFullFrom(conn, 2); err != nil {
 				errors.LogErrorInner(ctx, err, "failed to read response length")
 				failures.report(r, err)
 				return
@@ -184,15 +190,26 @@ func (s *QUICNameServer) sendQuery(ctx context.Context, failures queryErrors, fq
 				failures.report(r, err)
 				return
 			}
-			respBuf.Clear()
-			n, err = respBuf.ReadFullFrom(conn, int32(length))
-			if err != nil && n == 0 {
-				errors.LogErrorInner(ctx, err, "failed to read response length")
+			if length == 0 {
+				err = errors.New("empty DNS over QUIC response")
+				errors.LogErrorInner(ctx, err, "failed to read response body")
+				failures.report(r, err)
+				return
+			}
+			bodyBuf := respBuf
+			if int32(length) > respBuf.Cap() {
+				bodyBuf = buf.NewWithSize(int32(length))
+				defer bodyBuf.Release()
+			} else {
+				bodyBuf.Clear()
+			}
+			if _, err = bodyBuf.ReadFullFrom(conn, int32(length)); err != nil {
+				errors.LogErrorInner(ctx, err, "failed to read response body")
 				failures.report(r, err)
 				return
 			}
 
-			rec, err := parseResponse(respBuf.Bytes())
+			rec, err := parseResponse(bodyBuf.Bytes())
 			if err != nil {
 				errors.LogErrorInner(ctx, err, "failed to handle response")
 				failures.report(r, err)
@@ -223,44 +240,82 @@ func isActive(s *quic.Conn) bool {
 }
 
 func (s *QUICNameServer) getConnection(ctx context.Context) (*quic.Conn, error) {
-	var conn *quic.Conn
-	s.RLock()
-	if s.closed {
-		s.RUnlock()
-		return nil, context.Canceled
-	}
-	conn = s.connection
-	if conn != nil && isActive(conn) {
-		s.RUnlock()
-		return conn, nil
-	}
-	if conn != nil {
-		// we're recreating the connection, let's create a new one
-		_ = conn.CloseWithError(0, "")
-	}
-	s.RUnlock()
+	for {
+		s.Lock()
+		if s.closed {
+			s.Unlock()
+			return nil, context.Canceled
+		}
+		if s.connection != nil && isActive(s.connection) {
+			conn := s.connection
+			s.Unlock()
+			return conn, nil
+		}
+		stale := s.connection
+		s.connection = nil
+		if s.dialing != nil {
+			wait := s.dialing
+			s.Unlock()
+			if stale != nil {
+				_ = stale.CloseWithError(0, "")
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-wait:
+				continue
+			}
+		}
+		dialing := make(chan struct{})
+		s.dialing = dialing
+		closeCh := s.closeCh
+		s.Unlock()
+		if stale != nil {
+			_ = stale.CloseWithError(0, "")
+		}
 
-	s.Lock()
-	defer s.Unlock()
-	if s.closed {
-		return nil, context.Canceled
-	}
+		dialCtx, cancel := context.WithCancel(ctx)
+		if closeCh != nil {
+			go func() {
+				select {
+				case <-closeCh:
+					cancel()
+				case <-dialCtx.Done():
+				}
+			}()
+		}
 
-	var err error
-	conn, err = s.openConnection(ctx)
-	if err != nil {
-		// This does not look too nice, but QUIC (or maybe quic-go)
-		// doesn't seem stable enough.
-		// Maybe retransmissions aren't fully implemented in quic-go?
-		// Anyways, the simple solution is to make a second try when
-		// it fails to open the QUIC connection.
-		conn, err = s.openConnection(ctx)
+		conn, err := s.openConnection(dialCtx)
+		if err != nil && dialCtx.Err() == nil {
+			// Retry once for transient QUIC handshake drops while still active.
+			conn, err = s.openConnection(dialCtx)
+		}
+		cancel()
+
+		s.Lock()
+		s.dialing = nil
+		close(dialing)
 		if err != nil {
+			closed := s.closed
+			s.Unlock()
+			if closed {
+				return nil, context.Canceled
+			}
 			return nil, err
 		}
+		if s.closed {
+			s.Unlock()
+			_ = conn.CloseWithError(0, "")
+			return nil, context.Canceled
+		}
+		prev := s.connection
+		s.connection = conn
+		s.Unlock()
+		if prev != nil {
+			_ = prev.CloseWithError(0, "")
+		}
+		return conn, nil
 	}
-	s.connection = conn
-	return conn, nil
 }
 
 func (s *QUICNameServer) openConnection(ctx context.Context) (*quic.Conn, error) {

@@ -114,8 +114,9 @@ func fetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOp
 	cache.queryMu.Lock()
 	q := cache.queries[key]
 	if q == nil {
-		// Keep routing metadata but let the last waiter cancel the lookup.
-		shared, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		// Keep routing metadata, let the last waiter cancel early, and bound
+		// the shared lookup so overlapping callers cannot livelock a domain.
+		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 		q = &pendingQuery{done: make(chan struct{}), cancel: cancel}
 		cache.queries[key] = q
 		go func() {
@@ -128,6 +129,7 @@ func fetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOp
 			if cache.queries[key] == q {
 				delete(cache.queries, key)
 			}
+			cancel()
 			close(q.done)
 			cache.queryMu.Unlock()
 		}()

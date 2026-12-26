@@ -48,29 +48,40 @@ func (c ClientConfig) NewHTTP2Transport() *Transport {
 	}
 }
 
-// dialWithFirstConn hands the connection used for ALPN to the transport once.
-func dialWithFirstConn(first net.Conn, dial DialFunc) DialFunc {
-	var once sync.Once
-	return func(ctx context.Context) (net.Conn, error) {
-		var conn net.Conn
-		once.Do(func() {
-			conn, first = first, nil
-		})
-		if conn != nil {
-			return conn, nil
-		}
-		return dial(ctx)
+// dialWithFirstConn hands the connection used for ALPN to the transport once,
+// and returns a cleanup callback that closes it if never consumed.
+func dialWithFirstConn(first net.Conn, dial DialFunc) (DialFunc, func()) {
+	var mu sync.Mutex
+	take := func() net.Conn {
+		mu.Lock()
+		c := first
+		first = nil
+		mu.Unlock()
+		return c
 	}
+	return func(ctx context.Context) (net.Conn, error) {
+			if conn := take(); conn != nil {
+				return conn, nil
+			}
+			return dial(ctx)
+		}, func() {
+			if conn := take(); conn != nil {
+				_ = conn.Close()
+			}
+		}
 }
 
 type ALPNTransport struct {
 	ClientConfig
+	BaseContext      context.Context
 	OnProtocolChange func()
 
-	initGroup singleflight.Group
-	ready     atomic.Bool
-	rt        http.RoundTripper
-	dialH1    DialFunc
+	initGroup  singleflight.Group
+	ready      atomic.Bool
+	closed     atomic.Bool
+	rt         http.RoundTripper
+	dialH1     DialFunc
+	closeFirst func()
 }
 
 func (t *ALPNTransport) dialTLS(ctx context.Context) (net.Conn, string, error) {
@@ -104,7 +115,7 @@ func (t *ALPNTransport) initTransport(ctx context.Context) error {
 	}
 
 	cfg := t.ClientConfig
-	cfg.Dial = dialWithFirstConn(first, func(ctx context.Context) (net.Conn, error) {
+	dialFn, closeFirst := dialWithFirstConn(first, func(ctx context.Context) (net.Conn, error) {
 		c, p, err := t.dialTLS(ctx)
 		if err != nil {
 			return nil, err
@@ -120,6 +131,8 @@ func (t *ALPNTransport) initTransport(ctx context.Context) error {
 
 		return c, nil
 	})
+	cfg.Dial = dialFn
+	t.closeFirst = closeFirst
 
 	switch protocol {
 	case NextProtoTLS:
@@ -128,7 +141,8 @@ func (t *ALPNTransport) initTransport(ctx context.Context) error {
 		t.rt = cfg.NewHTTP1Transport()
 		t.dialH1 = cfg.Dial
 	default:
-		_ = first.Close()
+		closeFirst()
+		t.closeFirst = nil
 		return fmt.Errorf("http2: unsupported ALPN %q", protocol)
 	}
 
@@ -140,18 +154,43 @@ func (t *ALPNTransport) negotiate(ctx context.Context) error {
 	if t.ready.Load() {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
-	_, err, _ := t.initGroup.Do("alpn", func() (any, error) {
+	ch := t.initGroup.DoChan("alpn", func() (any, error) {
 		if t.ready.Load() {
 			return nil, nil
 		}
-		if err := t.initTransport(ctx); err != nil {
+		if t.closed.Load() {
+			return nil, context.Canceled
+		}
+		// Detach from the first caller's cancel so canceling one stream cannot
+		// poison concurrent callers waiting on the same ALPN negotiation.
+		base := context.WithoutCancel(ctx)
+		if t.BaseContext != nil {
+			var cancel context.CancelFunc
+			base, cancel = context.WithCancel(base)
+			defer cancel()
+			stop := context.AfterFunc(t.BaseContext, cancel)
+			defer stop()
+		}
+		if err := t.initTransport(base); err != nil {
 			return nil, err
 		}
 		t.ready.Store(true)
+		if t.closed.Load() && t.closeFirst != nil {
+			t.closeFirst()
+		}
 		return nil, nil
 	})
-	return err
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case res := <-ch:
+		return res.Err
+	}
 }
 
 func (t *ALPNTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -165,8 +204,12 @@ func (t *ALPNTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (t *ALPNTransport) CloseIdleConnections() {
+	t.closed.Store(true)
 	if !t.ready.Load() {
 		return
+	}
+	if t.closeFirst != nil {
+		t.closeFirst()
 	}
 	if rt, ok := t.rt.(interface{ CloseIdleConnections() }); ok {
 		rt.CloseIdleConnections()

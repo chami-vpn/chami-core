@@ -77,6 +77,10 @@ func (d *dialer) Close() error {
 }
 
 func (d *dialer) getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (DialerClient, *XmuxClient, error) {
+	return d.getHTTPClientOpt(ctx, dest, streamSettings, false)
+}
+
+func (d *dialer) getHTTPClientOpt(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig, retainInflight bool) (DialerClient, *XmuxClient, error) {
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 
 	if browser_dialer.HasBrowserDialer() && realityConfig == nil {
@@ -84,12 +88,12 @@ func (d *dialer) getHTTPClient(ctx context.Context, dest net.Destination, stream
 	}
 
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
 	if err := d.ctx.Err(); err != nil {
+		d.mu.Unlock()
 		return nil, nil, err
 	}
 	if d.closed {
+		d.mu.Unlock()
 		return nil, nil, errors.New("XHTTP dialer closed")
 	}
 
@@ -104,6 +108,7 @@ func (d *dialer) getHTTPClient(ctx context.Context, dest net.Destination, stream
 			var err error
 			h2Config, err = transportConfig.parseH2Params()
 			if err != nil {
+				d.mu.Unlock()
 				return nil, nil, err
 			}
 		}
@@ -114,7 +119,13 @@ func (d *dialer) getHTTPClient(ctx context.Context, dest net.Destination, stream
 		d.xmux[key] = xmuxManager
 	}
 
-	xmuxClient := xmuxManager.GetXmuxClient(ctx)
+	xmuxClient, retired := xmuxManager.getXmuxClientRetiring(ctx, true)
+	if retainInflight && xmuxClient != nil {
+		xmuxClient.addInflight()
+	}
+	d.mu.Unlock()
+
+	closeRetiredXmuxClients(retired)
 	return xmuxClient.XmuxConn.(DialerClient), xmuxClient, nil
 }
 
@@ -300,6 +311,7 @@ func (d *dialer) createHTTPClient(dest net.Destination, streamSettings *internet
 	case "auto":
 		transport = &http2.ALPNTransport{
 			ClientConfig:     httpConfig,
+			BaseContext:      clientCtx,
 			OnProtocolChange: func() { client.closed.Store(true) },
 		}
 	default:
@@ -312,7 +324,12 @@ func (d *dialer) createHTTPClient(dest net.Destination, streamSettings *internet
 		client.packetTransport = packetTransport
 	}
 
-	client.client = &http.Client{Transport: transport}
+	client.client = &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	return client
 }
 
@@ -518,6 +535,12 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (result stat.Co
 
 		dynamicHTTPClient := httpClient
 		dynamicXmuxClient := xmuxClient
+		var heldXmuxClient *XmuxClient
+		defer func() {
+			if heldXmuxClient != nil {
+				heldXmuxClient.doneInflight()
+			}
+		}()
 		for {
 			// by offloading the uploads into a buffered pipe, multiple conn.Write
 			// calls get automatically batched together into larger POST requests.
@@ -561,8 +584,7 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (result stat.Co
 
 				if dynamicXmuxClient != nil && (dynamicXmuxClient.LeftRequests.Add(-1) <= 0 ||
 					(dynamicXmuxClient.UnreusableAt != time.Time{} && lastWrite.After(dynamicXmuxClient.UnreusableAt))) {
-					var err error
-					dynamicHTTPClient, dynamicXmuxClient, err = d.getHTTPClient(ctx, dest, streamSettings)
+					newHTTP, newXmux, err := d.getHTTPClientOpt(ctx, dest, streamSettings, true)
 					if err != nil {
 						buf.ReleaseMulti(chunk)
 						buf.ReleaseMulti(remainder)
@@ -570,9 +592,22 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (result stat.Co
 						uploadPipeReader.Interrupt()
 						return
 					}
+					if heldXmuxClient != nil {
+						heldXmuxClient.doneInflight()
+					}
+					heldXmuxClient = newXmux
+					dynamicHTTPClient = newHTTP
+					dynamicXmuxClient = newXmux
 				}
 
-				go func(hClient DialerClient) {
+				reqXmux := dynamicXmuxClient
+				if reqXmux != nil {
+					reqXmux.addInflight()
+				}
+				go func(hClient DialerClient, xClient *XmuxClient) {
+					if xClient != nil {
+						defer xClient.doneInflight()
+					}
 					err := hClient.PostPacket(
 						ctx,
 						requestURL.String(),
@@ -586,12 +621,13 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (result stat.Co
 						uploadPipeReader.Interrupt()
 						doSplit.Store(false)
 					}
-				}(dynamicHTTPClient)
+				}(dynamicHTTPClient, reqXmux)
 
 				if _, ok := dynamicHTTPClient.(*DefaultDialerClient); ok {
 					<-wroteRequest.Wait()
 				}
 			}
+			buf.ReleaseMulti(remainder)
 		}
 	}()
 

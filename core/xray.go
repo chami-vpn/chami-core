@@ -161,7 +161,7 @@ func NewWithContext(ctx context.Context, config *Config) (*Instance, error) {
 		return nil, err
 	}
 	// Wait until the component list is complete before enabling automatic teardown.
-	context.AfterFunc(s.Ctx, func() { _ = s.Close() })
+	s.SetCancelStop(context.AfterFunc(s.Ctx, func() { _ = s.Close() }))
 	return s, nil
 }
 
@@ -301,6 +301,10 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 	s.AddComponents(s.Inbound)
 
 	internet.InitSystemDialer(s.DNS, s.Outbound)
+	dnsRef, outRef := s.DNS, s.Outbound
+	s.AddCloseHook(func() {
+		internet.ResetSystemDialer(dnsRef, outRef)
+	})
 	for _, cfg := range config.Inbound {
 		if err := AddInboundHandler(s, cfg); err != nil {
 			return err

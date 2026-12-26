@@ -59,4 +59,30 @@ func TestChaMiInvalidNestedOutbound(t *testing.T) {
 	if _, err := cfg.Build(); err == nil {
 		t.Fatal("accepted plaintext public VLESS")
 	}
+
+	// Case-insensitive duplicate nested fields must be rejected.
+	for _, dup := range []string{
+		`{"vnext":[{"address":"127.0.0.1","port":443,"ID":"aaa","users":[{"id":"00000000-0000-4000-8000-000000000001","encryption":"none"}]}]}`,
+		`{"vnext":[{"address":"127.0.0.1","port":443,"users":[{"id":"00000000-0000-4000-8000-000000000001"}]}],"Multiplex":{"enabled":true},"vnext":[{"address":"127.0.0.1","port":443}]}`,
+	} {
+		if _, err := normalizeOutbound("vless", []byte(dup)); err == nil {
+			t.Fatalf("accepted case-insensitive duplicate: %s", dup)
+		}
+	}
+
+	// Legacy unauthenticated http/socks with empty/null users, http top-level headers,
+	// and vmess experiments must be accepted cleanly.
+	for _, okCase := range []struct {
+		proto, raw string
+	}{
+		{"http", `{"servers":[{"address":"127.0.0.1","port":8080,"users":[]}],"headers":{"X-Test":"1"}}`},
+		{"socks", `{"servers":[{"address":"127.0.0.1","port":1080,"users":null}]}`},
+		{"vmess", `{"vnext":[{"address":"127.0.0.1","port":443,"users":[{"id":"00000000-0000-4000-8000-000000000001","security":"auto","experiments":"AuthenticatedLength"}]}]}`},
+	} {
+		msg := json.RawMessage(okCase.raw)
+		c := OutboundDetourConfig{Protocol: okCase.proto, Settings: &msg}
+		if _, err := c.Build(); err != nil {
+			t.Fatalf("rejected valid legacy %s outbound: %v", okCase.proto, err)
+		}
+	}
 }

@@ -280,7 +280,7 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
 	// uncacheable negatives, but still replace a stale record if present.
 	// For a dual lookup keep the expired marker so that arrival order
 	// does not affect reuse of the other family's positive answer.
-	if !req.dualStack && oldRec == nil && dirtyRec == nil && rep.isNegative() && !rep.Expire.After(time.Now()) {
+	if !req.dualStack && oldRec == nil && dirtyRec == nil && len(rep.IP) == 0 && !rep.Expire.After(time.Now()) {
 		c.Unlock()
 		return
 	}

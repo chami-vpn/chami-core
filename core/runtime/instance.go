@@ -25,11 +25,14 @@ import (
 type Instance struct {
 	Ctx        context.Context
 	cancel     context.CancelFunc
+	stopCancel func() bool
 	statusLock sync.Mutex
+	started    bool
 	closed     bool
 	closeErr   error
 	running    atomic.Bool
 	components []common.Runnable
+	closeHooks []func()
 
 	Inbound     *inbound.Manager
 	Outbound    *outbound.Manager
@@ -81,6 +84,25 @@ func (s *Instance) AddComponents(components ...common.Runnable) {
 	s.components = append(s.components, components...)
 }
 
+// AddCloseHook registers a callback executed once during Instance.Close after
+// components have been shut down.
+func (s *Instance) AddCloseHook(hook func()) {
+	if hook == nil {
+		return
+	}
+	s.statusLock.Lock()
+	s.closeHooks = append(s.closeHooks, hook)
+	s.statusLock.Unlock()
+}
+
+// SetCancelStop registers the AfterFunc stop handle so normal Close avoids
+// spawning a redundant teardown goroutine.
+func (s *Instance) SetCancelStop(stop func() bool) {
+	s.statusLock.Lock()
+	s.stopCancel = stop
+	s.statusLock.Unlock()
+}
+
 func (s *Instance) IsRunning() bool { return s.running.Load() }
 
 // Start starts the instance and its components. An instance can be started only once.
@@ -90,10 +112,13 @@ func (s *Instance) Start() error {
 	s.statusLock.Lock()
 	defer s.statusLock.Unlock()
 
+	if s.started {
+		return errors.New("instance already started")
+	}
 	if err := s.Ctx.Err(); err != nil {
 		return err
 	}
-	s.running.Store(true)
+	s.started = true
 	for _, component := range s.components {
 		if err := s.Ctx.Err(); err != nil {
 			return errors.Combine(err, s.closeLocked())
@@ -106,6 +131,7 @@ func (s *Instance) Start() error {
 	if err := s.Ctx.Err(); err != nil {
 		return errors.Combine(err, s.closeLocked())
 	}
+	s.running.Store(true)
 	// Keep the core startup message used by launchers to detect readiness.
 	if xlog.GetSeverity() >= xlog.Severity_Warning {
 		xlog.Record(&xlog.GeneralMessage{
@@ -133,11 +159,19 @@ func (s *Instance) closeLocked() error {
 	}
 	s.closed = true
 	s.running.Store(false)
+	if s.stopCancel != nil {
+		s.stopCancel()
+		s.stopCancel = nil
+	}
 	s.cancel()
 	var errs []error
 	for i := len(s.components) - 1; i >= 0; i-- {
 		errs = append(errs, s.components[i].Close())
 	}
+	for i := len(s.closeHooks) - 1; i >= 0; i-- {
+		s.closeHooks[i]()
+	}
+	s.closeHooks = nil
 	s.closeErr = errors.Combine(errs...)
 	return s.closeErr
 }

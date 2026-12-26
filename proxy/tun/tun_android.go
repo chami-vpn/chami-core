@@ -22,23 +22,25 @@ var _ Tun = (*AndroidTun)(nil)
 
 // NewTun builds new tun interface handler
 func NewTun(options *Config) (Tun, error) {
-	fd, err := strconv.Atoi(platform.NewEnvFlag(platform.TunFdKey).GetValue(func() string { return "0" }))
-	errors.LogInfo(context.Background(), "read Android Tun Fd ", fd, err)
-
-	err = unix.SetNonblock(fd, true)
-	if err != nil {
-		_ = unix.Close(fd)
-		return nil, err
+	raw := platform.NewEnvFlag(platform.TunFdKey).GetValue(func() string { return "" })
+	fd, err := strconv.Atoi(raw)
+	if err != nil || fd < 3 {
+		return nil, errors.New("invalid Android TUN fd: ", raw).Base(err)
 	}
+	errors.LogInfo(context.Background(), "read Android Tun Fd ", fd)
 
 	// the descriptor stays with the application, Close ends the reading of a duplicate
-	fd, err = unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	dupFD, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
+		return nil, err
+	}
+	if err = unix.SetNonblock(dupFD, true); err != nil {
+		_ = unix.Close(dupFD)
 		return nil, err
 	}
 
 	return &AndroidTun{
-		fdTun:   newFdTun(fd, 0),
+		fdTun:   newFdTun(dupFD, 0),
 		options: options,
 	}, nil
 }

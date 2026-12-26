@@ -39,13 +39,13 @@ func New(ctx context.Context, config *Config) (*Instance, error) {
 		mask4:  m4,
 		mask6:  m6,
 	}
-	log.RegisterHandler(g)
 
 	// start logger now,
 	// then other modules will be able to log during initialization
 	if err := g.startInternal(); err != nil {
 		return nil, err
 	}
+	log.RegisterHandler(g)
 
 	errors.LogDebug(ctx, "Logger started")
 	return g, nil
@@ -84,9 +84,13 @@ func (g *Instance) startInternal() error {
 	g.active = true
 
 	if err := g.initAccessLogger(); err != nil {
+		g.active = false
 		return errors.New("failed to initialize access logger").Base(err)
 	}
 	if err := g.initErrorLogger(); err != nil {
+		common.Close(g.accessLogger)
+		g.accessLogger = nil
+		g.active = false
 		return errors.New("failed to initialize error logger").Base(err)
 	}
 
@@ -159,6 +163,7 @@ func (g *Instance) Close() error {
 	common.Close(g.errorLogger)
 	g.errorLogger = nil
 
+	log.UnregisterHandler(g)
 	return nil
 }
 

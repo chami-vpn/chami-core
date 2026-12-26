@@ -53,8 +53,9 @@ type Handler struct {
 }
 
 type ConnExpire struct {
-	Conn   stat.Connection
-	Expire time.Time
+	Conn       stat.Connection
+	Expire     time.Time
+	ExpireWall time.Time
 }
 
 // New creates a new VLess outbound handler.
@@ -158,10 +159,17 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	var stopHandlerCancel func() bool
+	if h.ctx != nil {
+		stopHandlerCancel = context.AfterFunc(h.ctx, cancel)
+	}
 	var rawConn stat.Connection
 	var timer *signal.ActivityTimer
 	defer func() {
 		if !native || err != nil {
+			if stopHandlerCancel != nil {
+				stopHandlerCancel()
+			}
 			if timer != nil {
 				timer.SetTimeout(0)
 			}
@@ -190,12 +198,21 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 	}
 
 	if h.testpre > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		if h.ctx != nil {
+			if err := h.ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+		}
 		h.initpre.Do(func() {
 			h.preConns = make(chan *ConnExpire)
 			h.preDemand = make(chan struct{})
 			for range h.testpre { // TODO: randomize
 				go func() {
 					ctx := xctx.ContextWithID(h.ctx, session.NewID())
+					failures := 0
 					for ctx.Err() == nil {
 						ob := &session.Outbound{Target: rec.Destination}
 						h.parent.SetOutboundGateway(ctx, ob)
@@ -205,30 +222,53 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 							if ctx.Err() != nil {
 								return
 							}
+							failures++
 							errors.LogWarningInner(ctx, err, "pre-connect failed")
-						} else {
-							conn = h.parent.WrapStatConn(conn)
-							ready := &ConnExpire{Conn: conn, Expire: time.Now().Add(2 * time.Minute)}
-							idle := time.NewTimer(time.Until(ready.Expire))
-							select {
-							case <-ctx.Done():
-								idle.Stop()
-								conn.Close()
-								return
-							case h.preConns <- ready:
-								idle.Stop()
-							case <-idle.C:
-								conn.Close()
-								// Refill only when a request needs a connection again.
+							// Stop spinning when offline with no traffic; resume on demand.
+							if failures >= 5 {
 								select {
 								case <-ctx.Done():
 									return
 								case <-h.preDemand:
+									failures = 0
 									continue
 								}
 							}
+							backoff := min(200*time.Millisecond<<min(failures-1, 7), 30*time.Second)
+							select {
+							case <-ctx.Done():
+								return
+							case <-time.After(backoff):
+							}
+							continue
 						}
-						// Pace failed attempts too, even when Dial fails immediately.
+						failures = 0
+						conn = h.parent.WrapStatConn(conn)
+						now := time.Now()
+						ready := &ConnExpire{
+							Conn:       conn,
+							Expire:     now.Add(2 * time.Minute),
+							ExpireWall: now.Round(0).Add(2 * time.Minute),
+						}
+						idle := time.NewTimer(time.Until(ready.Expire))
+						select {
+						case <-ctx.Done():
+							idle.Stop()
+							conn.Close()
+							return
+						case h.preConns <- ready:
+							idle.Stop()
+						case <-idle.C:
+							conn.Close()
+							// Refill only when a request needs a connection again.
+							select {
+							case <-ctx.Done():
+								return
+							case <-h.preDemand:
+								continue
+							}
+						}
+						// Pace refills slightly between consecutive handoffs.
 						select {
 						case <-ctx.Done():
 							return
@@ -239,6 +279,14 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 			}
 		})
 		for {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+			if h.ctx != nil {
+				if err := h.ctx.Err(); err != nil {
+					return nil, nil, err
+				}
+			}
 			var connTime *ConnExpire
 			select {
 			case <-ctx.Done():
@@ -249,7 +297,8 @@ func (h *Handler) process(ctx context.Context, link *buf.Link, command protocol.
 				continue
 			case connTime = <-h.preConns:
 			}
-			if time.Now().Before(connTime.Expire) {
+			now := time.Now()
+			if now.Before(connTime.Expire) && (connTime.ExpireWall.IsZero() || now.Round(0).Before(connTime.ExpireWall)) {
 				conn = connTime.Conn
 				break
 			}

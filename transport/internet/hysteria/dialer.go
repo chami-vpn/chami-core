@@ -13,6 +13,7 @@ import (
 
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
@@ -99,8 +100,10 @@ func (c *client) dial(ctx context.Context) error {
 		c.current, c.draining = c.draining, c.current
 		return nil
 	}
-	// Evict only when both slots are occupied and neither can serve.
-	if c.current != nil && c.draining != nil {
+	// Only close an already-dead draining session early; keep a live draining
+	// session intact until the replacement authenticates so failed dials do not
+	// abort recoverable TCP streams.
+	if c.draining != nil && c.draining.status() == StatusInactive {
 		c.draining.close()
 		c.draining = nil
 	}
@@ -231,6 +234,9 @@ func (c *client) dial(ctx context.Context) error {
 	}
 
 	if c.current != nil {
+		if c.draining != nil {
+			c.draining.close()
+		}
 		c.draining = c.current
 	}
 	c.current = &clientSession{pktConn: pktConn, tr: tr, conn: conn}
@@ -300,7 +306,19 @@ func (c *client) udp(ctx context.Context) (stat.Connection, error) {
 }
 
 func (c *client) clean(force bool) {
-	c.lock <- struct{}{}
+	c.cleanCtx(context.Background(), force)
+}
+
+func (c *client) cleanCtx(ctx context.Context, force bool) {
+	if force {
+		c.lock <- struct{}{}
+	} else {
+		select {
+		case <-ctx.Done():
+			return
+		case c.lock <- struct{}{}:
+		}
+	}
 	if force {
 		c.forced = true
 	}
@@ -354,7 +372,7 @@ func (d *dialer) cleanLoop() {
 			}
 			d.mu.RUnlock()
 			for _, c := range clients {
-				c.clean(false)
+				c.cleanCtx(d.ctx, false)
 			}
 		}
 	}
@@ -421,8 +439,10 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 		d.mu.Unlock()
 	}
 
+	dialCtx, cancel := xctx.ContextWithParents(ctx, d.ctx)
+	defer cancel()
 	if datagram {
-		return c.udp(ctx)
+		return c.udp(dialCtx)
 	}
-	return c.tcp(ctx)
+	return c.tcp(dialCtx)
 }

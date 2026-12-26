@@ -45,6 +45,9 @@ func NewTCPNameServer(
 	}
 
 	s.dial = func(ctx context.Context) (net.Conn, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		link, err := dispatcher.Dispatch(toDnsContext(ctx, s.destination.String()), *s.destination)
 		if err != nil {
 			return nil, err
@@ -187,8 +190,7 @@ func (s *TCPNameServer) sendQuery(ctx context.Context, failures queryErrors, fqd
 
 			respBuf := buf.New()
 			defer respBuf.Release()
-			n, err := respBuf.ReadFullFrom(conn, 2)
-			if err != nil && n == 0 {
+			if _, err = respBuf.ReadFullFrom(conn, 2); err != nil {
 				errors.LogErrorInner(ctx, err, "failed to read response length")
 				failures.report(r, err)
 				return
@@ -200,15 +202,26 @@ func (s *TCPNameServer) sendQuery(ctx context.Context, failures queryErrors, fqd
 				failures.report(r, err)
 				return
 			}
-			respBuf.Clear()
-			n, err = respBuf.ReadFullFrom(conn, int32(length))
-			if err != nil && n == 0 {
-				errors.LogErrorInner(ctx, err, "failed to read response length")
+			if length == 0 {
+				err = errors.New("empty DNS over TCP response")
+				errors.LogErrorInner(ctx, err, "failed to read response body")
+				failures.report(r, err)
+				return
+			}
+			bodyBuf := respBuf
+			if int32(length) > respBuf.Cap() {
+				bodyBuf = buf.NewWithSize(int32(length))
+				defer bodyBuf.Release()
+			} else {
+				bodyBuf.Clear()
+			}
+			if _, err = bodyBuf.ReadFullFrom(conn, int32(length)); err != nil {
+				errors.LogErrorInner(ctx, err, "failed to read response body")
 				failures.report(r, err)
 				return
 			}
 
-			rec, err := parseResponse(respBuf.Bytes())
+			rec, err := parseResponse(bodyBuf.Bytes())
 			if err != nil {
 				errors.LogErrorInner(ctx, err, "failed to parse DNS over TCP response")
 				failures.report(r, err)

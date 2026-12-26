@@ -58,3 +58,19 @@ func RegisterHandler(handler Handler) {
 	}
 	logHandler.Store(&handler)
 }
+
+// UnregisterHandler clears the global log handler if it still points to handler.
+func UnregisterHandler(handler Handler) {
+	if handler == nil {
+		return
+	}
+	for {
+		cur := logHandler.Load()
+		if cur == nil || *cur != handler {
+			return
+		}
+		if logHandler.CompareAndSwap(cur, nil) {
+			return
+		}
+	}
+}

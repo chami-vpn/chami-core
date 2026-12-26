@@ -1,9 +1,10 @@
 package log
 
 import (
+	"sync"
+
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
-	"sync"
 )
 
 type HandlerCreatorOptions struct {

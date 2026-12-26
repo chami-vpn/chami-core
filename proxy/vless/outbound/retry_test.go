@@ -3,11 +3,12 @@ package outbound
 import (
 	"context"
 	"errors"
-	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"

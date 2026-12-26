@@ -254,6 +254,10 @@ L:
 		if ipRecord.Expire.IsZero() || expire.Before(ipRecord.Expire) {
 			ipRecord.Expire = expire
 		}
+	} else if len(ipRecord.IP) == 0 {
+		// Transient error responses (SERVFAIL, REFUSED, FORMERR, etc.) must not
+		// be cached for DefaultTTL (RFC 2308).
+		ipRecord.Expire = now
 	} else if ipRecord.Expire.Equal(now) {
 		// Preserve the existing one-second floor for positive answers.
 		ipRecord.Expire = now.Add(time.Second)

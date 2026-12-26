@@ -171,3 +171,57 @@ func TestTUNFlowBudgets(t *testing.T) {
 		t.Fatalf("unexpected queue budget %d", bytes)
 	}
 }
+
+func TestTUNSingleFlowCannotStarveAndEvictsLRU(t *testing.T) {
+	spawnedCh := make(chan net.Destination, 128)
+	u := newUdpConnectionHandler(func(_ net.Conn, dst net.Destination) {
+		spawnedCh <- dst
+	}, nil)
+	u.routeByDestination = true
+	defer u.close()
+
+	// A single stalled flow must be capped at maxUDPQueuePerFlow so it cannot
+	// exhaust maxQueuedUDPBytes and starve other UDP/DNS flows.
+	src1 := net.UDPDestination(net.LocalHostIP, 21000)
+	dst1 := net.UDPDestination(net.LocalHostIP, 31000)
+	for i := 0; i < 512; i++ {
+		u.HandlePacket(src1, dst1, buf.New())
+	}
+	if got := u.queuedBytes.Load(); got != int64(maxUDPQueuePerFlow)*buf.Size {
+		t.Fatalf("single flow queued %d bytes, want %d", got, int64(maxUDPQueuePerFlow)*buf.Size)
+	}
+
+	// Exceeding maxUDPFlowsPerSource must evict the LRU flow rather than tail-dropping new peers.
+	for j := 1; j <= maxUDPFlowsPerSource; j++ {
+		u.HandlePacket(src1, net.UDPDestination(net.LocalHostIP, net.Port(31000+j)), buf.New())
+	}
+	newest := net.UDPDestination(net.LocalHostIP, net.Port(31000+maxUDPFlowsPerSource))
+	if u.udpConns[u.flowKey(src1, newest)] == nil {
+		t.Fatal("newest flow dropped instead of evicting LRU")
+	}
+	if u.udpConns[u.flowKey(src1, dst1)] != nil {
+		t.Fatal("oldest flow was not evicted")
+	}
+	if u.flowsBySource[src1] != maxUDPFlowsPerSource {
+		t.Fatalf("flowsBySource=%d, want %d", u.flowsBySource[src1], maxUDPFlowsPerSource)
+	}
+	for range maxUDPFlowsPerSource + 1 {
+		<-spawnedCh
+	}
+
+	// When the global byte budget is completely saturated, a packet to a brand-new
+	// flow must not spawn a phantom connection.
+	u.queuedBytes.Store(maxQueuedUDPBytes)
+	beforeFlows := len(u.udpConns)
+	dnsDst := net.UDPDestination(net.LocalHostIP, 53)
+	u.HandlePacket(net.UDPDestination(net.LocalHostIP, 22000), dnsDst, buf.New())
+	if len(u.udpConns) != beforeFlows {
+		t.Fatalf("saturated byte budget inserted phantom flow: flows %d->%d", beforeFlows, len(u.udpConns))
+	}
+	select {
+	case got := <-spawnedCh:
+		t.Fatalf("saturated byte budget spawned phantom handler for %v", got)
+	case <-time.After(20 * time.Millisecond):
+	}
+	u.queuedBytes.Store(0)
+}
