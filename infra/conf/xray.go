@@ -14,6 +14,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core/configpb"
 	"github.com/xtls/xray-core/proxy/freedom"
@@ -820,28 +821,17 @@ func (c *Config) build(applyEnv bool) (built *configpb.Config, err error) {
 	return config, nil
 }
 
-func hasUDPHopRemotePorts(ss *internet.StreamConfig) bool {
-	if ss == nil {
-		return false
+// A zero port is meaningful only if the transport supplies the endpoint.
+func hasDynamicPort(ss *internet.StreamConfig) bool {
+	if ss.GetProtocolName() == "xdrive" {
+		return true
 	}
-	for _, mask := range ss.Udpmasks {
-		if mask == nil {
-			continue
-		}
-		if inst, err := mask.GetInstance(); err == nil {
-			if hop, ok := inst.(*udphop.Config); ok && (hop.Remote || hop.RemoteOnce) && len(hop.RemotePorts) > 0 {
-				return true
-			}
-		}
+	switch ss.GetSocketSettings().GetAddressPortStrategy() {
+	case internet.AddressPortStrategy_SrvPortOnly, internet.AddressPortStrategy_SrvPortAndAddress,
+		internet.AddressPortStrategy_TxtPortOnly, internet.AddressPortStrategy_TxtPortAndAddress:
+		return true
 	}
-	return false
-}
-
-func hasPortlessUDPFinalMask(ss *internet.StreamConfig) bool {
-	if ss == nil {
-		return false
-	}
-	for _, mask := range ss.Udpmasks {
+	for _, mask := range ss.GetUdpmasks() {
 		if mask == nil {
 			continue
 		}
@@ -849,7 +839,11 @@ func hasPortlessUDPFinalMask(ss *internet.StreamConfig) bool {
 		if err != nil {
 			continue
 		}
-		switch inst.(type) {
+		switch m := inst.(type) {
+		case *udphop.Config:
+			if (m.Remote || m.RemoteOnce) && len(m.RemotePorts) > 0 {
+				return true
+			}
 		case *xicmp.Config, *xdns.Config, *realm.Config:
 			return true
 		}
@@ -857,62 +851,31 @@ func hasPortlessUDPFinalMask(ss *internet.StreamConfig) bool {
 	return false
 }
 
-func hasDynamicPort(ss *internet.StreamConfig) bool {
-	if ss != nil && ss.ProtocolName == "xdrive" {
-		return true
-	}
-	if hasUDPHopRemotePorts(ss) || hasPortlessUDPFinalMask(ss) {
-		return true
-	}
-	if ss == nil || ss.SocketSettings == nil {
-		return false
-	}
-	switch ss.SocketSettings.AddressPortStrategy {
-	case internet.AddressPortStrategy_SrvPortOnly,
-		internet.AddressPortStrategy_SrvPortAndAddress,
-		internet.AddressPortStrategy_TxtPortOnly,
-		internet.AddressPortStrategy_TxtPortAndAddress:
-		return true
-	default:
-		return false
-	}
-}
-
-func isUnixEndpoint(addr *net.IPOrDomain) bool {
-	if addr == nil {
-		return false
-	}
-	d := addr.GetDomain()
-	return filepath.IsAbs(d) || strings.HasPrefix(d, "/") || strings.HasPrefix(d, "@")
-}
-
 func validateOutboundEndpointPort(ts proto.Message, ss *internet.StreamConfig) error {
-	if hasDynamicPort(ss) {
-		return nil
-	}
+	var endpoint *protocol.ServerEndpoint
+	var name string
 	switch cfg := ts.(type) {
 	case *hysteria.ClientConfig:
-		if cfg.GetServer().GetPort() == 0 && !isUnixEndpoint(cfg.GetServer().GetAddress()) {
-			return errors.New("hysteria outbound port is not specified")
-		}
+		name, endpoint = "hysteria", cfg.GetServer()
 	case *outbound.Config:
-		if cfg.GetVnext().GetPort() == 0 && !isUnixEndpoint(cfg.GetVnext().GetAddress()) {
-			return errors.New("VLESS outbound port is not specified")
-		}
+		name, endpoint = "VLESS", cfg.GetVnext()
 	case *vmessoutbound.Config:
-		if cfg.GetReceiver().GetPort() == 0 && !isUnixEndpoint(cfg.GetReceiver().GetAddress()) {
-			return errors.New("VMess outbound port is not specified")
-		}
+		name, endpoint = "VMess", cfg.GetReceiver()
 	case *socks.ClientConfig:
-		if cfg.GetServer().GetPort() == 0 && !isUnixEndpoint(cfg.GetServer().GetAddress()) {
-			return errors.New("SOCKS outbound port is not specified")
-		}
+		name, endpoint = "SOCKS", cfg.GetServer()
 	case *http.ClientConfig:
-		if cfg.GetServer().GetPort() == 0 && !isUnixEndpoint(cfg.GetServer().GetAddress()) {
-			return errors.New("HTTP outbound port is not specified")
-		}
+		name, endpoint = "HTTP", cfg.GetServer()
+	default:
+		return nil
 	}
-	return nil
+	if endpoint.GetPort() != 0 {
+		return nil
+	}
+	d := endpoint.GetAddress().GetDomain()
+	if filepath.IsAbs(d) || strings.HasPrefix(d, "/") || strings.HasPrefix(d, "@") || hasDynamicPort(ss) {
+		return nil
+	}
+	return errors.New(name, " outbound port is not specified")
 }
 
 func hasQuicDebug(c *Config) bool {
@@ -978,33 +941,25 @@ func hasQuicDebug(c *Config) bool {
 const maxDialerProxyChainDepth = 8
 
 func validateDialerProxyGraph(outbounds []*configpb.OutboundHandlerConfig) error {
-	edges := make(map[string]map[string]struct{}, len(outbounds))
+	edges := make(map[string][]string)
 	addEdge := func(from, to string) {
-		if to == "" {
-			return
+		if to != "" {
+			edges[from] = append(edges[from], to)
 		}
-		if edges[from] == nil {
-			edges[from] = make(map[string]struct{})
-		}
-		edges[from][to] = struct{}{}
 	}
 	var collectStream func(tag string, ss *internet.StreamConfig, depth int)
 	collectStream = func(tag string, ss *internet.StreamConfig, depth int) {
 		if ss == nil || depth > 16 {
 			return
 		}
-		if dp := ss.GetSocketSettings().GetDialerProxy(); dp != "" {
-			addEdge(tag, dp)
-		}
+		addEdge(tag, ss.GetSocketSettings().GetDialerProxy())
 		for _, sec := range ss.SecuritySettings {
 			if sec == nil {
 				continue
 			}
 			if inst, err := sec.GetInstance(); err == nil {
 				if tlsCfg, ok := inst.(*tls.Config); ok {
-					if dp := tlsCfg.GetEchSocketSettings().GetDialerProxy(); dp != "" {
-						addEdge(tag, dp)
-					}
+					addEdge(tag, tlsCfg.GetEchSocketSettings().GetDialerProxy())
 				}
 			}
 		}
@@ -1019,14 +974,10 @@ func validateDialerProxyGraph(outbounds []*configpb.OutboundHandlerConfig) error
 			switch m := inst.(type) {
 			case *xdns.Config:
 				for _, r := range m.Resolvers {
-					if dp := r.GetTlsConfig().GetEchSocketSettings().GetDialerProxy(); dp != "" {
-						addEdge(tag, dp)
-					}
+					addEdge(tag, r.GetTlsConfig().GetEchSocketSettings().GetDialerProxy())
 				}
 			case *realm.Config:
-				if dp := m.GetTlsConfig().GetEchSocketSettings().GetDialerProxy(); dp != "" {
-					addEdge(tag, dp)
-				}
+				addEdge(tag, m.GetTlsConfig().GetEchSocketSettings().GetDialerProxy())
 			}
 		}
 		for _, ts := range ss.TransportSettings {
@@ -1054,49 +1005,37 @@ func validateDialerProxyGraph(outbounds []*configpb.OutboundHandlerConfig) error
 		}
 		collectStream(ob.Tag, sender.StreamSettings, 0)
 	}
-	if len(edges) == 0 {
-		return nil
-	}
-
-	const (
-		unvisited = 0
-		visiting  = 1
-		visited   = 2
-	)
-	state := make(map[string]uint8, len(edges))
-	maxDepth := make(map[string]int, len(edges))
-
-	var dfs func(node string) (int, error)
-	dfs = func(node string) (int, error) {
-		switch state[node] {
-		case visiting:
-			return 0, errors.New("dialerProxy cycle detected involving outbound ", node)
-		case visited:
-			return maxDepth[node], nil
+	// Cache the longest remaining path for shared suffixes. A negative length
+	// marks a node on the current path. Bound recursion even for invalid chains.
+	lengths := make(map[string]int, len(edges))
+	var visit func(string, int) (int, error)
+	visit = func(tag string, depth int) (int, error) {
+		if depth > maxDialerProxyChainDepth {
+			return 0, errors.New("dialerProxy chain exceeds maximum depth of ", maxDialerProxyChainDepth)
 		}
-		state[node] = visiting
-		best := 0
-		for next := range edges[node] {
-			if next == node {
-				return 0, errors.New("dialerProxy cycle detected involving outbound ", next)
+		if n, ok := lengths[tag]; ok {
+			if n < 0 {
+				return 0, errors.New("dialerProxy cycle detected involving outbound ", tag)
 			}
-			d, err := dfs(next)
+			return n, nil
+		}
+		lengths[tag] = -1
+		longest := 0
+		for _, next := range edges[tag] {
+			n, err := visit(next, depth+1)
 			if err != nil {
 				return 0, err
 			}
-			if d+1 > best {
-				best = d + 1
-			}
-			if best > maxDialerProxyChainDepth {
+			longest = max(longest, n+1)
+			if depth+longest > maxDialerProxyChainDepth {
 				return 0, errors.New("dialerProxy chain exceeds maximum depth of ", maxDialerProxyChainDepth)
 			}
 		}
-		state[node] = visited
-		maxDepth[node] = best
-		return best, nil
+		lengths[tag] = longest
+		return longest, nil
 	}
 	for tag := range edges {
-		if _, err := dfs(tag); err != nil {
+		if _, err := visit(tag, 0); err != nil {
 			return err
 		}
 	}

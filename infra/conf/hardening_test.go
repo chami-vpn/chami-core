@@ -2,6 +2,7 @@ package conf_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -118,6 +119,14 @@ func TestMalformedConfigsRejectWithoutPanic(t *testing.T) {
 		{
 			name: "shadowsocks server nil user",
 			json: `{"inbounds":[{"protocol":"shadowsocks","port":443,"settings":{"users":[null]}}]}`,
+		},
+		{
+			name: "shadowsocks 2022 nil relay",
+			json: `{"inbounds":[{"protocol":"shadowsocks","port":443,"settings":{"method":"2022-blake3-aes-128-gcm","password":"YXN5bnRoZXRpY2tleTEyMw==","clients":[null]}}]}`,
+		},
+		{
+			name: "socks server nil account",
+			json: `{"inbounds":[{"protocol":"socks","port":1080,"settings":{"auth":"password","accounts":[null]}}]}`,
 		},
 		{
 			name: "masque server nil user",
@@ -277,5 +286,20 @@ func TestControlAuditAntiDoSAndHardening(t *testing.T) {
 	sb.WriteString(`,{"tag":"L7","protocol":"freedom"}]}`)
 	if err := serial.ValidateJSONConfig(strings.NewReader(sb.String())); err != nil {
 		t.Fatalf("valid duplicate-tag DAG failed: %v", err)
+	}
+}
+
+// The result must not depend on which tag the graph traversal visits first.
+func TestDialerProxyDepth(t *testing.T) {
+	for hops := 8; hops <= 9; hops++ {
+		var chain []string
+		for i := 0; i < hops; i++ {
+			chain = append(chain, fmt.Sprintf(`{"tag":"n%d","protocol":"freedom","streamSettings":{"sockopt":{"dialerProxy":"n%d"}}}`, i, i+1))
+		}
+		chain = append(chain, fmt.Sprintf(`{"tag":"n%d","protocol":"freedom"}`, hops))
+		err := serial.ValidateJSONConfig(strings.NewReader(`{"outbounds":[` + strings.Join(chain, ",") + `]}`))
+		if (err == nil) != (hops == 8) {
+			t.Fatalf("%d proxy hops: %v", hops, err)
+		}
 	}
 }
