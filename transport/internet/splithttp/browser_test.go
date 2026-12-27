@@ -24,7 +24,13 @@ func TestBrowserOfFingerprint(t *testing.T) {
 	for fingerprint, want := range map[string]struct {
 		window uint32
 		agent  string
-	}{"": {6 << 20, "Chrome/"}, "chrome": {6 << 20, "Chrome/"}, "firefox": {128 << 10, "Firefox/"}, "hellofirefox_148": {128 << 10, "Firefox/"}, "safari": {2 << 20, "Macintosh; "}} {
+	}{
+		"":                 {6 << 20, "Chrome/"},
+		"chrome":           {6 << 20, "Chrome/"},
+		"firefox":          {128 << 10, "Firefox/"},
+		"hellofirefox_148": {128 << 10, "Firefox/"},
+		"safari":           {2 << 20, "Macintosh; "},
+	} {
 		t.Run("fingerprint="+fingerprint, func(t *testing.T) {
 			ln, err := gotls.Listen("tcp", "127.0.0.1:0", &gotls.Config{Certificates: []gotls.Certificate{pair}, NextProtos: []string{"h2"}})
 			common.Must(err)
@@ -46,6 +52,7 @@ func TestBrowserOfFingerprint(t *testing.T) {
 			}
 			fr := http2.NewFramer(nil, conn)
 			fr.ReadMetaHeaders = hpack.NewDecoder(4096, nil)
+			sawSettings := false
 			for {
 				f, err := fr.ReadFrame()
 				if err != nil {
@@ -53,10 +60,14 @@ func TestBrowserOfFingerprint(t *testing.T) {
 				}
 				switch f := f.(type) {
 				case *http2.SettingsFrame:
+					sawSettings = true
 					if v, _ := f.Value(http2.SettingInitialWindowSize); v != want.window {
 						t.Errorf("INITIAL_WINDOW_SIZE %d, want %d", v, want.window)
 					}
 				case *http2.MetaHeadersFrame:
+					if !sawSettings {
+						t.Error("missing HTTP/2 settings")
+					}
 					found := false
 					for _, h := range f.RegularFields() {
 						found = found || h.Name == "user-agent"
@@ -71,5 +82,24 @@ func TestBrowserOfFingerprint(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBrowserUserAgentIsolation(t *testing.T) {
+	shared := &Config{Headers: map[string]string{"X-Test": "keep"}}
+	firefox := shared.withUserAgent("firefox")
+	safari := shared.withUserAgent("safari")
+	for _, tt := range []struct {
+		cfg  *Config
+		want string
+	}{{firefox, "Firefox/"}, {safari, "Macintosh; "}, {shared, "Chrome/"}} {
+		h := tt.cfg.GetRequestHeader()
+		if h.Get("X-Test") != "keep" || !strings.Contains(h.Get("User-Agent"), tt.want) {
+			t.Fatalf("unexpected headers for %s: %v", tt.want, h)
+		}
+	}
+	custom := &Config{Headers: map[string]string{"user-AGENT": "Custom/1.0"}}
+	if got := custom.withUserAgent("firefox").GetRequestHeader().Values("User-Agent"); len(got) != 1 || got[0] != "Custom/1.0" {
+		t.Fatalf("explicit header replaced or duplicated: %v", got)
 	}
 }
