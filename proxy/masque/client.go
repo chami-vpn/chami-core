@@ -95,11 +95,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 		remoteDNS:     remoteDNS,
 		tunnels:       make(map[*tunnel]struct{}),
 	}
-	xmuxConfig := transportConfig.Xmux
-	if xmuxConfig == nil {
-		xmuxConfig = &splithttp.XmuxConfig{}
-	}
-	c.xmux = splithttp.NewXmuxManager(*xmuxConfig, c.newXmuxConn)
+	c.xmux = splithttp.NewXmuxManager(transportConfig.Xmux, c.newXmuxConn)
 	c.ctx, c.cancel = context.WithCancel(ctx)
 	return c, nil
 }
@@ -122,21 +118,26 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	sessionPolicy := c.policyManager.ForLevel(0)
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
+	defer func() {
+		timer.SetTimeout(0)
+		cancel()
+	}()
 
+	dial := func(network string) (net.Conn, error) {
+		dialCtx := ctx
+		if timeout := sessionPolicy.Timeouts.Handshake; timeout != 0 {
+			var cancelDial context.CancelFunc
+			dialCtx, cancelDial = context.WithTimeout(ctx, timeout)
+			defer cancelDial()
+		}
+		return t.tnet.DialContext(dialCtx, network, ob.Target.NetAddr())
+	}
 	var reader buf.Reader
 	var writer buf.Writer
 
 	switch ob.Target.Network {
 	case net.Network_TCP:
-		var conn net.Conn
-		var err error
-		if sessionPolicy.Timeouts.Handshake != 0 {
-			timeoutCtx, timeoutCancel := context.WithTimeout(ctx, sessionPolicy.Timeouts.Handshake)
-			conn, err = t.tnet.DialContext(timeoutCtx, "tcp", ob.Target.NetAddr())
-			timeoutCancel()
-		} else {
-			conn, err = t.tnet.Dial("tcp", ob.Target.NetAddr())
-		}
+		conn, err := dial("tcp")
 		if err != nil {
 			return errors.New("failed to create TCP connection").Base(err)
 		}
@@ -144,7 +145,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		reader = buf.NewReader(conn)
 		writer = buf.NewWriter(conn)
 	case net.Network_UDP:
-		conn, err := t.tnet.Dial("udp", ob.Target.NetAddr())
+		conn, err := dial("udp")
 		if err != nil {
 			return errors.New("failed to create UDP connection").Base(err)
 		}
@@ -156,7 +157,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		reader = uc
 		writer = uc
 	default:
-		panic(ob.Target.Network)
+		return errors.New("unsupported network ", ob.Target.Network)
 	}
 
 	requestFunc := func() error {
@@ -244,7 +245,7 @@ func (c *Client) establish(ctx context.Context) (*tunnel, error) {
 	defer context.AfterFunc(c.ctx, cancel)()
 	var conn stat.Connection
 	var dialErr error
-	if err := retry.ExponentialBackoff(5, 100).On(func() error {
+	if err := retry.ExponentialBackoffContext(ctx, 5, 100).On(func() error {
 		if err := ctx.Err(); err != nil {
 			dialErr = err
 			return nil

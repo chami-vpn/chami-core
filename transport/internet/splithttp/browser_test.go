@@ -24,12 +24,16 @@ func TestBrowserOfFingerprint(t *testing.T) {
 	for fingerprint, want := range map[string]struct {
 		window uint32
 		agent  string
-	}{"": {6 << 20, "Chrome/"}, "firefox": {128 << 10, "Firefox/"}, "hellofirefox_148": {128 << 10, "Firefox/"}, "safari": {2 << 20, "Macintosh; "}} {
+	}{"": {6 << 20, "Chrome/"}, "chrome": {6 << 20, "Chrome/"}, "firefox": {128 << 10, "Firefox/"}, "hellofirefox_148": {128 << 10, "Firefox/"}, "safari": {2 << 20, "Macintosh; "}} {
 		t.Run("fingerprint="+fingerprint, func(t *testing.T) {
 			ln, err := gotls.Listen("tcp", "127.0.0.1:0", &gotls.Config{Certificates: []gotls.Certificate{pair}, NextProtos: []string{"h2"}})
 			common.Must(err)
 			defer ln.Close()
-			client := createHTTPClient(context.Background(), net.DestinationFromAddr(ln.Addr()), &internet.MemoryStreamConfig{
+			owner, err := NewDialer(t.Context(), nil)
+			common.Must(err)
+			d := owner.(*dialer)
+			defer d.Close()
+			client := d.createHTTPClient(net.DestinationFromAddr(ln.Addr()), &internet.MemoryStreamConfig{
 				ProtocolSettings: &Config{}, SecurityType: "tls",
 				SecuritySettings: &tls.Config{Fingerprint: fingerprint, PinnedPeerCertSha256: [][]byte{hash[:]}},
 			}, nil)
@@ -53,10 +57,15 @@ func TestBrowserOfFingerprint(t *testing.T) {
 						t.Errorf("INITIAL_WINDOW_SIZE %d, want %d", v, want.window)
 					}
 				case *http2.MetaHeadersFrame:
+					found := false
 					for _, h := range f.RegularFields() {
+						found = found || h.Name == "user-agent"
 						if h.Name == "user-agent" && !strings.Contains(h.Value, want.agent) {
 							t.Errorf("user-agent %q, want %s", h.Value, want.agent)
 						}
+					}
+					if !found {
+						t.Error("missing User-Agent")
 					}
 					return
 				}
