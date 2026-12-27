@@ -8,7 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"time"
+	"sync"
 
 	dns_feature "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/routing"
@@ -19,7 +19,6 @@ import (
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
-	"github.com/xtls/xray-core/common/protocol/dns"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/transport/internet"
@@ -34,10 +33,55 @@ type DoHNameServer struct {
 	httpClient      *http.Client
 	dohURL          string
 	clientIP        net.IP
+
+	mu     sync.Mutex
+	closed bool
+	conns  map[*dohTrackedConn]struct{}
+}
+
+type dohTrackedConn struct {
+	net.Conn
+	server    *DoHNameServer
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (c *dohTrackedConn) Close() error {
+	c.closeOnce.Do(func() {
+		c.server.mu.Lock()
+		delete(c.server.conns, c)
+		c.server.mu.Unlock()
+		c.closeErr = c.Conn.Close()
+	})
+	return c.closeErr
+}
+
+func (s *DoHNameServer) trackConn(raw net.Conn) (net.Conn, error) {
+	tc := &dohTrackedConn{Conn: raw, server: s}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = raw.Close()
+		return nil, context.Canceled
+	}
+	if s.conns == nil {
+		s.conns = make(map[*dohTrackedConn]struct{})
+	}
+	s.conns[tc] = struct{}{}
+	s.mu.Unlock()
+	return tc, nil
 }
 
 // Close implements common.Closable.
 func (s *DoHNameServer) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	conns := s.conns
+	s.conns = nil
+	s.mu.Unlock()
+	for tc := range conns {
+		_ = tc.Close()
+	}
 	s.httpClient.CloseIdleConnections()
 	return s.cacheController.Close()
 }
@@ -61,27 +105,43 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 			IdleConnTimeout: net.ConnIdleTimeout,
 			ReadIdleTimeout: net.ChromeH2KeepAlivePeriod,
 			DialTLSContext: func(ctx context.Context, network, addr string, cfg *gotls.Config) (net.Conn, error) {
+				s.mu.Lock()
+				closed := s.closed
+				s.mu.Unlock()
+				if closed {
+					return nil, context.Canceled
+				}
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
 				dest, err := net.ParseDestination(network + ":" + addr)
 				if err != nil {
 					return nil, err
 				}
 				var conn net.Conn
+				var stopDialCancel func() bool
 				if dispatcher != nil {
 					dnsCtx := toDnsContext(ctx, s.dohURL)
 					if h2c {
 						dnsCtx = session.ContextWithMitmAlpn11(dnsCtx, false) // for insurance
 						dnsCtx = session.ContextWithMitmServerName(dnsCtx, url.Hostname())
 					}
-					link, err := dispatcher.Dispatch(dnsCtx, dest)
-					select {
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					default:
-					}
+					dispatchCtx, dispatchCancel := context.WithCancel(dnsCtx)
+					stopDialCancel = context.AfterFunc(ctx, dispatchCancel)
+					link, err := dispatcher.Dispatch(dispatchCtx, dest)
 					if err != nil {
+						stopDialCancel()
+						dispatchCancel()
 						return nil, err
 					}
-					cc := common.ChainedClosable{}
+					if err := ctx.Err(); err != nil {
+						stopDialCancel()
+						dispatchCancel()
+						_ = common.Close(link.Writer)
+						common.Interrupt(link.Reader)
+						return nil, err
+					}
+					cc := common.ChainedClosable{cancelCloser(dispatchCancel)}
 					if cw, ok := link.Writer.(common.Closable); ok {
 						cc = append(cc, cw)
 					}
@@ -100,15 +160,45 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 						Status: log.AccessAccepted,
 						Detour: "local",
 					})
-					conn, err = internet.DialSystem(ctx, dest, nil)
+					conn, err = internet.DialSystem(session.ContextWithOutbounds(ctx, nil), dest, nil)
 					if err != nil {
 						return nil, err
 					}
 				}
 				if !h2c {
-					return tls.ChromeClient(ctx, conn, &gotls.Config{ServerName: url.Hostname()})
+					stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+					tlsConn, err := tls.ChromeClient(ctx, conn, &gotls.Config{ServerName: url.Hostname()})
+					if !stopClose() {
+						if stopDialCancel != nil {
+							stopDialCancel()
+						}
+						if tlsConn != nil {
+							_ = tlsConn.Close()
+						} else {
+							_ = conn.Close()
+						}
+						if ctxErr := ctx.Err(); ctxErr != nil {
+							return nil, ctxErr
+						}
+						return nil, err
+					}
+					if err != nil {
+						if stopDialCancel != nil {
+							stopDialCancel()
+						}
+						_ = conn.Close()
+						return nil, err
+					}
+					conn = tlsConn
 				}
-				return conn, nil
+				if stopDialCancel != nil && !stopDialCancel() {
+					_ = conn.Close()
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return nil, ctxErr
+					}
+					return nil, context.Canceled
+				}
+				return s.trackConn(conn)
 			},
 		},
 	}
@@ -135,20 +225,13 @@ func (s *DoHNameServer) getCacheController() *CacheController {
 }
 
 // sendQuery implements CachedNameserver.
-func (s *DoHNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- error, fqdn string, option dns_feature.IPOption) {
+func (s *DoHNameServer) sendQuery(ctx context.Context, failures queryErrors, fqdn string, option dns_feature.IPOption) {
 	errors.LogInfo(ctx, s.Name(), " querying: ", fqdn)
 
 	if s.Name()+"." == "DOH//"+fqdn {
 		errors.LogError(ctx, s.Name(), " tries to resolve itself! Use IP or set \"hosts\" instead")
-		if noResponseErrCh != nil {
-			err := errors.New("tries to resolve itself!", s.Name())
-			if option.IPv4Enable {
-				noResponseErrCh <- err
-			}
-			if option.IPv6Enable {
-				noResponseErrCh <- err
-			}
-		}
+		err := errors.New("tries to resolve itself!", s.Name())
+		failures.report(nil, err)
 		return
 	}
 
@@ -157,22 +240,8 @@ func (s *DoHNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- er
 	reqs, err := buildReqMsgs(fqdn, option, s.newReqID, genEDNS0Options(s.clientIP, int(crypto.RandBetween(100, 300))))
 	if err != nil {
 		errors.LogErrorInner(ctx, err, "failed to build dns query for ", fqdn)
-		if noResponseErrCh != nil {
-			if option.IPv4Enable {
-				noResponseErrCh <- err
-			}
-			if option.IPv6Enable {
-				noResponseErrCh <- err
-			}
-		}
+		failures.report(nil, err)
 		return
-	}
-
-	var deadline time.Time
-	if d, ok := ctx.Deadline(); ok {
-		deadline = d
-	} else {
-		deadline = time.Now().Add(time.Second * 5)
 	}
 
 	for _, req := range reqs {
@@ -195,34 +264,33 @@ func (s *DoHNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- er
 			// dnsCtx = session.ContextWithMuxPreferred(dnsCtx, true)
 
 			var cancel context.CancelFunc
-			dnsCtx, cancel = context.WithDeadline(dnsCtx, deadline)
+			dnsCtx, cancel = context.WithCancel(dnsCtx)
 			defer cancel()
 
-			b, err := dns.PackMessage(r.msg)
+			payload, err := r.msg.Pack()
 			if err != nil {
 				errors.LogErrorInner(ctx, err, "failed to pack dns query for ", fqdn)
-				if noResponseErrCh != nil {
-					noResponseErrCh <- err
-				}
+				failures.report(r, err)
 				return
 			}
-			resp, err := s.dohHTTPSContext(dnsCtx, b.Bytes())
+			resp, err := s.dohHTTPSContext(dnsCtx, payload)
 			if err != nil {
 				errors.LogErrorInner(ctx, err, "failed to retrieve response for ", fqdn)
-				if noResponseErrCh != nil {
-					noResponseErrCh <- err
-				}
+				failures.report(r, err)
 				return
 			}
 			rec, err := parseResponse(resp)
 			if err != nil {
 				errors.LogErrorInner(ctx, err, "failed to handle DOH response for ", fqdn)
-				if noResponseErrCh != nil {
-					noResponseErrCh <- err
-				}
+				failures.report(r, err)
 				return
 			}
-			s.cacheController.updateRecord(r, rec)
+			cache := s.cacheController
+			cache.queryMu.Lock()
+			defer cache.queryMu.Unlock()
+			if dnsCtx.Err() == nil {
+				cache.updateRecord(r, rec)
+			}
 		}(req)
 	}
 }
@@ -247,12 +315,20 @@ func (s *DoHNameServer) dohHTTPSContext(ctx context.Context, b []byte) ([]byte, 
 	}
 
 	defer resp.Body.Close()
+	const maxDoHResponseBytes = 65535
 	if resp.StatusCode != http.StatusOK {
-		io.Copy(io.Discard, resp.Body) // flush resp.Body so that the conn is reusable
+		_, _ = io.CopyN(io.Discard, resp.Body, maxDoHResponseBytes) // bounded flush so the conn is reusable
 		return nil, fmt.Errorf("DOH server returned code %d", resp.StatusCode)
 	}
 
-	return io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDoHResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxDoHResponseBytes {
+		return nil, fmt.Errorf("DOH response exceeds %d bytes", maxDoHResponseBytes)
+	}
+	return data, nil
 }
 
 // QueryIP implements Server.
