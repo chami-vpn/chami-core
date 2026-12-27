@@ -613,11 +613,16 @@ func (c *Connection) Input(segments []Segment) {
 
 func (c *Connection) flush() {
 	current := c.Elapsed()
+	// Input or a state change can publish a timestamp newer than this flush.
+	// Subtract before converting to signed so short intervals survive uint32 wrap.
+	elapsed := func(since *uint32) int32 {
+		return int32(current - atomic.LoadUint32(since))
+	}
 
 	if c.State() == StateTerminated {
 		return
 	}
-	if c.State() == StateActive && current-atomic.LoadUint32(&c.lastIncomingTime) >= 30000 {
+	if c.State() == StateActive && elapsed(&c.lastIncomingTime) >= 30000 {
 		c.Close()
 	}
 	if c.State() == StateReadyToClose && c.sendingWorker.IsEmpty() {
@@ -628,16 +633,16 @@ func (c *Connection) flush() {
 		errors.LogDebug(context.Background(), "#", c.meta.Conversation, " sending terminating cmd.")
 		c.Ping(current, CommandTerminate)
 
-		if current-atomic.LoadUint32(&c.stateBeginTime) > 8000 {
+		if elapsed(&c.stateBeginTime) > 8000 {
 			c.SetState(StateTerminated)
 		}
 		return
 	}
-	if c.State() == StatePeerTerminating && current-atomic.LoadUint32(&c.stateBeginTime) > 4000 {
+	if c.State() == StatePeerTerminating && elapsed(&c.stateBeginTime) > 4000 {
 		c.SetState(StateTerminating)
 	}
 
-	if c.State() == StateReadyToClose && current-atomic.LoadUint32(&c.stateBeginTime) > 15000 {
+	if c.State() == StateReadyToClose && elapsed(&c.stateBeginTime) > 15000 {
 		c.SetState(StateTerminating)
 	}
 
@@ -645,7 +650,7 @@ func (c *Connection) flush() {
 	c.receivingWorker.Flush(current)
 	c.sendingWorker.Flush(current)
 
-	if current-atomic.LoadUint32(&c.lastPingTime) >= 3000 {
+	if elapsed(&c.lastPingTime) >= 3000 {
 		c.Ping(current, CommandPing)
 	}
 }

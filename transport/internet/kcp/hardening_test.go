@@ -2,6 +2,7 @@ package kcp
 
 import (
 	"io"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +13,35 @@ type noopWriter struct{}
 
 func (noopWriter) Write(p []byte) (int, error) { return len(p), nil }
 func (noopWriter) Close() error                { return nil }
+
+func TestFlushIgnoresNewerTimestamps(t *testing.T) {
+	c := NewConnection(ConnMetadata{}, noopWriter{}, noopWriter{}, NewConfig().(*Config))
+	defer func() {
+		if c.State() != StateTerminated {
+			c.SetState(StateTerminated)
+		}
+	}()
+
+	// Input can publish a timestamp newer than the one sampled by flush.
+	atomic.StoreUint32(&c.lastIncomingTime, c.Elapsed()+1000)
+	c.flush()
+	if got := c.State(); got != StateActive {
+		t.Fatalf("fresh input closed the connection: state %d", got)
+	}
+
+	// A genuine idle timeout must still fire across the uint32 wrap.
+	atomic.StoreUint32(&c.lastIncomingTime, c.Elapsed()-30000)
+	c.flush()
+	if got := c.State(); got != StateTerminating {
+		t.Fatalf("idle connection did not start terminating: state %d", got)
+	}
+
+	atomic.StoreUint32(&c.stateBeginTime, c.Elapsed()+1000)
+	c.flush()
+	if got := c.State(); got != StateTerminating {
+		t.Fatalf("new termination interval ended early: state %d", got)
+	}
+}
 
 func TestReceivingWorkerDropsOutOfWindowAndClosed(t *testing.T) {
 	cfg := NewConfig().(*Config)
