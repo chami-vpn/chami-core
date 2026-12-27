@@ -101,31 +101,25 @@ type blockedServerSingle struct {
 
 func (s blockedServerSingle) Send(*Hunk) error { return s.bs.send() }
 
-func TestDrainSendIsBoundedWhenSendStalls(t *testing.T) {
+// Server streams have no CloseSend. Returning from the RPC is what releases a
+// Send stalled on flow control, so closing the wrapper must never wait for it.
+func TestServerCloseDuringSend(t *testing.T) {
 	s := &blockedStream{entered: make(chan struct{}), resume: make(chan struct{})}
-	defer close(s.resume)
-	_, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	h := NewHunkReadWriter(blockedServerSingle{bs: s}, cancel)
-	go func() { _, _ = h.Write([]byte("data")) }()
+	finished := make(chan struct{})
+	go func() { defer close(finished); _, _ = h.Write([]byte("data")) }()
 	<-s.entered
-
-	_ = h.Close()
-	start := time.Now()
-	h.drainSend() // Send stays stalled (flow control): must not deadlock the handler.
-	if elapsed := time.Since(start); elapsed < maxSendDrain/2 || elapsed > 3*maxSendDrain {
-		t.Fatalf("drainSend took %v, want ~%v", elapsed, maxSendDrain)
-	}
-}
-
-func TestDrainSendReturnsImmediatelyWhenIdle(t *testing.T) {
-	_, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	h := NewHunkReadWriter(blockedServerSingle{bs: &blockedStream{}}, cancel)
-	_ = h.Close()
-	start := time.Now()
-	h.drainSend()
-	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
-		t.Fatalf("idle drainSend took %v", elapsed)
+	defer func() { close(s.resume); <-finished }()
+	closed := make(chan error, 1)
+	go func() { closed <- h.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil || ctx.Err() == nil {
+			t.Fatalf("close=%v context=%v", err, ctx.Err())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("server close waited for a stalled Send")
 	}
 }

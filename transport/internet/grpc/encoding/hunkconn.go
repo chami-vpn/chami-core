@@ -35,25 +35,16 @@ func NewHunkReadWriter(hc HunkConn, cancel context.CancelFunc) *HunkReaderWriter
 }
 
 func NewHunkConn(hc HunkConn, cancel context.CancelFunc, trustedXForwardedFor []string) net.Conn {
-	conn, _ := NewServerHunkConn(hc, cancel, trustedXForwardedFor)
-	return conn
-}
-
-func NewServerHunkConn(hc HunkConn, cancel context.CancelFunc, trustedXForwardedFor []string) (net.Conn, func()) {
 	rAddr := remoteAddrFromContext(hc.Context(), trustedXForwardedFor)
 	lAddr := localAddrFromContext(hc.Context())
 	wrc := NewHunkReadWriter(hc, cancel)
-	conn := cnc.NewConnection(
+	return cnc.NewConnection(
 		cnc.ConnectionInput(wrc),
 		cnc.ConnectionOutput(wrc),
 		cnc.ConnectionOnClose(wrc),
 		cnc.ConnectionRemoteAddr(rAddr),
 		cnc.ConnectionLocalAddr(lAddr),
 	)
-	return conn, func() {
-		_ = conn.Close()
-		wrc.drainSend()
-	}
 }
 
 func (h *HunkReaderWriter) forceFetch() error {
