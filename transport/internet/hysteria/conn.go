@@ -16,9 +16,10 @@ import (
 )
 
 type interConn struct {
-	stream *quic.Stream
-	local  net.Addr
-	remote net.Addr
+	session *clientSession
+	stream  *quic.Stream
+	local   net.Addr
+	remote  net.Addr
 
 	client bool
 	lock   chan struct{}
@@ -50,6 +51,10 @@ func (c *interConn) Write(b []byte) (int, error) {
 func (c *interConn) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.session != nil {
+		c.session.streams.Add(-1)
+		c.session = nil
+	}
 	select {
 	case c.lock <- struct{}{}:
 		defer c.unlock()
@@ -220,11 +225,12 @@ func (m *udpSessionManager) run() {
 	}
 }
 
-func (m *udpSessionManager) udp() (*InterConn, error) {
+func (s *clientSession) udp() (*InterConn, error) {
+	m := s.udpSM
 	m.Lock()
 	defer m.Unlock()
 
-	if m.closed {
+	if m.closed || s.stalled.Load() {
 		return nil, errors.New("closed")
 	}
 

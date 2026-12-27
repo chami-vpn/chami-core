@@ -8,10 +8,12 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
@@ -22,22 +24,31 @@ import (
 )
 
 type client struct {
-	lock       chan struct{}
-	forced     bool
-	dest       net.Destination
-	config     *Config
-	tlsConfig  *gotls.Config
-	finalMask  internet.FinalMask
-	quicParams *internet.QuicParams
+	lock        chan struct{}
+	forced      bool
+	dest        net.Destination
+	config      *Config
+	tlsSettings *tls.Config
+	tlsConfig   *gotls.Config
+	finalMask   internet.FinalMask
+	quicParams  *internet.QuicParams
 
+	current, draining *clientSession
+}
+
+// A session owns all resources for one authenticated QUIC connection.
+// Only the current session accepts new streams.
+type clientSession struct {
+	stalled atomic.Bool
+	streams atomic.Int64
 	conn    *quic.Conn
 	tr      *quic.Transport
 	pktConn net.PacketConn
 	udpSM   *udpSessionManager
 }
 
-func (c *client) status() status {
-	if c.conn == nil {
+func (c *clientSession) status() status {
+	if c == nil {
 		return StatusNull
 	}
 	select {
@@ -48,26 +59,64 @@ func (c *client) status() status {
 	}
 }
 
-func (c *client) close() {
+func (c *clientSession) close() {
 	c.conn.CloseWithError(closeErrCodeOK, "")
 	c.pktConn.Close()
 	c.tr.Close()
-	c.conn = nil
-	c.tr = nil
-	c.pktConn = nil
-	c.udpSM = nil
+}
+
+func (c *clientSession) idle() bool {
+	if c.streams.Load() != 0 {
+		return false
+	}
+	c.udpSM.RLock()
+	defer c.udpSM.RUnlock()
+	return len(c.udpSM.m) == 0
+}
+
+func (c *client) buildTLSConfig() *gotls.Config {
+	if c.tlsSettings != nil {
+		return c.tlsSettings.GetTLSConfig(tls.WithDestination(c.dest))
+	}
+	if c.tlsConfig != nil {
+		return c.tlsConfig.Clone()
+	}
+	return nil
 }
 
 func (c *client) dial(ctx context.Context) error {
+	// The lock and ctx.Done can both be ready. Check again under the
+	// lock before reusing or replacing a session.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if c.forced {
 		return errors.New("client is closed")
 	}
 
-	switch c.status() {
+	switch c.current.status() {
 	case StatusActive:
-		return nil
+		if !c.current.stalled.Load() {
+			return nil
+		}
 	case StatusInactive:
-		c.close()
+		c.current.close()
+		c.current = nil
+	}
+
+	// A draining connection has already authenticated with this same
+	// server. If it started receiving packets again, reuse it instead
+	// of killing its live streams to make room for a third connection.
+	if c.draining.status() == StatusActive && !c.draining.stalled.Load() {
+		c.current, c.draining = c.draining, c.current
+		return nil
+	}
+	// Only close an already-dead draining session early; keep a live draining
+	// session intact until the replacement authenticates so failed dials do not
+	// abort recoverable TCP streams.
+	if c.draining != nil && c.draining.status() == StatusInactive {
+		c.draining.close()
+		c.draining = nil
 	}
 
 	quicParams := c.quicParams
@@ -118,14 +167,18 @@ func (c *client) dial(ctx context.Context) error {
 
 	tr := &quic.Transport{Conn: pktConn, DisableGSO: quicParams.DisableGSO}
 
+	tlsCfg := c.buildTLSConfig()
+
 	if !quicParams.DisableChromeParrot {
 		tr.ConnectionIDGenerator = quic.ZeroLengthConnectionIDGenerator{}
-		c.tlsConfig.GetCertificate = nil
+		if tlsCfg != nil {
+			tlsCfg.GetCertificate = nil
+		}
 	}
 
 	var conn *quic.Conn
 	rt := &http3.Transport{
-		TLSClientConfig: c.tlsConfig,
+		TLSClientConfig: tlsCfg,
 		QUICConfig:      quicConfig,
 		Dial: func(ctx context.Context, _ string, tlsCfg *gotls.Config, cfg *quic.Config) (*quic.Conn, error) {
 			qc, err := tr.DialEarly(ctx, udpAddr, tlsCfg, cfg)
@@ -149,23 +202,25 @@ func (c *client) dial(ctx context.Context) error {
 			CommonHeaderPadding: []string{AuthRequestPadding.String()},
 		},
 	}
-	resp, err := rt.RoundTrip(req.WithContext(ctx))
-	if err != nil {
+	closeFailedDial := func() {
 		_ = rt.Close()
 		if conn != nil {
 			_ = conn.CloseWithError(closeErrCodeProtocolError, "")
 		}
+		// Transport.Close waits for ReadFrom. A dialerProxy pipe ignores
+		// read deadlines, so close the packet connection first.
 		_ = pktConn.Close()
 		_ = tr.Close()
+	}
+	resp, err := rt.RoundTrip(req.WithContext(ctx))
+	if err != nil {
+		closeFailedDial()
 		return err
 	}
 	_ = resp.Body.Close()
 
 	if resp.StatusCode != StatusAuthOK {
-		_ = rt.Close()
-		_ = conn.CloseWithError(closeErrCodeProtocolError, "")
-		_ = pktConn.Close()
-		_ = tr.Close()
+		closeFailedDial()
 		return errors.New("auth failed code ", resp.StatusCode)
 	}
 
@@ -193,18 +248,25 @@ func (c *client) dial(ctx context.Context) error {
 		panic(quicParams.Congestion)
 	}
 
-	c.pktConn = pktConn
-	c.tr = tr
-	c.conn = conn
-	c.udpSM = &udpSessionManager{
+	if c.current != nil {
+		if c.draining != nil {
+			c.draining.close()
+		}
+		c.draining = c.current
+	}
+	c.current = &clientSession{pktConn: pktConn, tr: tr, conn: conn}
+	c.current.udpSM = &udpSessionManager{
 		ctx:  conn.Context(),
 		conn: conn,
 		m:    make(map[uint32]*InterConn),
 		next: 1,
 	}
-	go c.udpSM.run()
+	go c.current.udpSM.run()
+	go c.current.watchConnectionProgress()
 
-	return nil
+	// Keep the authenticated session, but don't open a stream for a
+	// caller canceled during the handshake.
+	return ctx.Err()
 }
 
 func (c *client) unlock() {
@@ -224,15 +286,18 @@ func (c *client) tcp(ctx context.Context) (stat.Connection, error) {
 		return nil, err
 	}
 
-	stream, err := c.conn.OpenStream()
+	session := c.current
+	stream, err := session.conn.OpenStream()
 	if err != nil {
 		return nil, err
 	}
 
+	session.streams.Add(1)
 	return &interConn{
-		stream: stream,
-		local:  c.conn.LocalAddr(),
-		remote: c.conn.RemoteAddr(),
+		session: session,
+		stream:  stream,
+		local:   session.conn.LocalAddr(),
+		remote:  session.conn.RemoteAddr(),
 
 		client: true,
 		lock:   make(chan struct{}, 1),
@@ -252,16 +317,35 @@ func (c *client) udp(ctx context.Context) (stat.Connection, error) {
 		return nil, err
 	}
 
-	return c.udpSM.udp()
+	return c.current.udp()
 }
 
 func (c *client) clean(force bool) {
-	c.lock <- struct{}{}
+	c.cleanCtx(context.Background(), force)
+}
+
+func (c *client) cleanCtx(ctx context.Context, force bool) {
+	if force {
+		c.lock <- struct{}{}
+	} else {
+		select {
+		case <-ctx.Done():
+			return
+		case c.lock <- struct{}{}:
+		}
+	}
 	if force {
 		c.forced = true
 	}
-	if status := c.status(); force && status != StatusNull || status == StatusInactive {
-		c.close()
+	// Keep the fast reset for UDP-only sessions, where an existing
+	// datagram flow may never issue another dial.
+	if s := c.current; s != nil && (force || s.status() == StatusInactive || (s.stalled.Load() && s.streams.Load() == 0)) {
+		s.close()
+		c.current = nil
+	}
+	if s := c.draining; s != nil && (force || s.status() == StatusInactive || s.idle()) {
+		s.close()
+		c.draining = nil
 	}
 	c.unlock()
 }
@@ -303,7 +387,7 @@ func (d *dialer) cleanLoop() {
 			}
 			d.mu.RUnlock()
 			for _, c := range clients {
-				c.clean(false)
+				c.cleanCtx(d.ctx, false)
 			}
 		}
 	}
@@ -358,20 +442,22 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 		c = d.clients[dest]
 		if c == nil {
 			c = &client{
-				lock:       make(chan struct{}, 1),
-				dest:       dest,
-				config:     streamSettings.ProtocolSettings.(*Config),
-				tlsConfig:  tlsConfig.GetTLSConfig(tls.WithDestination(dest)),
-				finalMask:  streamSettings.FinalMask,
-				quicParams: streamSettings.QuicParams,
+				lock:        make(chan struct{}, 1),
+				dest:        dest,
+				config:      streamSettings.ProtocolSettings.(*Config),
+				tlsSettings: tlsConfig,
+				finalMask:   streamSettings.FinalMask,
+				quicParams:  streamSettings.QuicParams,
 			}
 			d.clients[dest] = c
 		}
 		d.mu.Unlock()
 	}
 
+	dialCtx, cancel := xctx.ContextWithParents(ctx, d.ctx)
+	defer cancel()
 	if datagram {
-		return c.udp(ctx)
+		return c.udp(dialCtx)
 	}
-	return c.tcp(ctx)
+	return c.tcp(dialCtx)
 }
