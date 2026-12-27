@@ -16,7 +16,7 @@
 
 Release 1.2.4 improves profile validation, TUN UDP routing and connection recovery. The [changelog](CHANGELOG.md) covers the release and subsequent development.
 
-The development branch tracks [Xray-core `c2a7926c`](https://github.com/XTLS/Xray-core/commit/c2a7926cd6a586830f468fd27e9d3d5a04457653). [Changes since 1.2.4](CHANGELOG.md#в-разработке) include Firefox and Safari profiles for XHTTP over HTTP/2.
+The development branch tracks [Xray-core `567dbc26`](https://github.com/XTLS/Xray-core/commit/567dbc26c253677025992068fdbb42521bb3b0c9). [Changes since 1.2.4](CHANGELOG.md#в-разработке) include Firefox and Safari profiles for XHTTP over HTTP/2 and routing by user level.
 
 ## Quick start
 

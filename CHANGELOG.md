@@ -2,8 +2,9 @@
 
 ## В разработке
 
-Ветка разработки основана на [Xray-core `c2a7926c`](https://github.com/XTLS/Xray-core/commit/c2a7926cd6a586830f468fd27e9d3d5a04457653). В неё вошли все пять изменений после [`v26.12.22`](https://github.com/XTLS/Xray-core/compare/v26.12.22...c2a7926cd6a586830f468fd27e9d3d5a04457653).
+Ветка разработки основана на [Xray-core `567dbc26`](https://github.com/XTLS/Xray-core/commit/567dbc26c253677025992068fdbb42521bb3b0c9). В неё вошли все шесть изменений после [`v26.12.22`](https://github.com/XTLS/Xray-core/compare/v26.12.22...567dbc26c253677025992068fdbb42521bb3b0c9).
 
+- Правила маршрутизации принимают поле `userLevel`. Отдельные правила с одинаковым выходом по-прежнему получают разные идентификаторы для прямого UDP в TUN.
 - При выборе Firefox или Safari для XHTTP поверх HTTP/2 параметры соединения и стандартный `User-Agent` соответствуют выбранному профилю. Явно заданный заголовок сохраняется.
 - Загрузчик конфигураций проверяет, что YAML содержит один документ. При чтении каталога пропускаются вложенные каталоги.
 - Входящий SOCKS с UDP использует явно заданный адрес только для корректного IP. Пустое поле `ip` больше не приводит к сбою при `UDP ASSOCIATE`.
@@ -12,7 +13,9 @@
 - Упрощены проверка портов, цепочек `dialerProxy` и учётных записей Shadowsocks, завершение вебхуков и обработка тайм-аутов MASQUE. Предел цепочки сохранился на уровне восьми переходов.
 - В CI добавлены проверки HTTP-прокси и обоих режимов gRPC с детектором гонок.
 
-**Для пользователей Go API.** Удалены `dns.NewLocalDNSClient`, `encoding.NewServerHunkConn` и `encoding.NewServerMultiHunkConn`. Для системного DNS используйте `dns.New` с пустым списком серверов. Конструкторы `NewHunkConn` и `NewMultiHunkConn` возвращают соединение без отдельной функции завершения.
+**Для пользователей Go API.** Метод `Router.PickRoute` теперь принимает `*router.Context` и возвращает `*router.Route` и ошибку. Для создания контекста из сессии используйте `router.ContextFromSession`. Теги доступны в полях `OutboundTag` и `RuleTag`.
+
+Удалены `dns.NewLocalDNSClient`, `encoding.NewServerHunkConn` и `encoding.NewServerMultiHunkConn`. Для системного DNS используйте `dns.New` с пустым списком серверов. Конструкторы `NewHunkConn` и `NewMultiHunkConn` возвращают соединение без отдельной функции завершения.
 
 ## [1.2.4](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.4) · 26 декабря 2026
 
