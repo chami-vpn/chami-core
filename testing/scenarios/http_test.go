@@ -1,6 +1,7 @@
 package scenarios
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -331,6 +332,24 @@ func TestHttpBasicAuth(t *testing.T) {
 	servers, err := InitializeServerConfigs(serverConfig)
 	common.Must(err)
 	defer CloseAllServers(servers)
+
+	// Write absolute targets directly: http.Transport normally uses CONNECT for HTTPS.
+	for _, scheme := range []string{"https", "ftp"} {
+		conn, err := net.Dial("tcp", "127.0.0.1:"+serverPort.String())
+		common.Must(err)
+		defer conn.Close()
+		common.Must(conn.SetDeadline(time.Now().Add(5 * time.Second)))
+		req, err := http.NewRequest(http.MethodGet, scheme+"://127.0.0.1:"+httpServerPort.String(), nil)
+		common.Must(err)
+		setProxyBasicAuth(req, "a", "b")
+		common.Must(req.WriteProxy(conn))
+		resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+		common.Must(err)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotImplemented {
+			t.Fatalf("absolute %s URL: got %d, want 501", scheme, resp.StatusCode)
+		}
+	}
 
 	{
 		transport := &http.Transport{
