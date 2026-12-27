@@ -13,6 +13,8 @@ import (
 	"math/big"
 	"runtime"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pires/go-proxyproto"
@@ -91,6 +93,11 @@ type UserManager interface {
 // TrafficState is used to track uplink and downlink of one connection
 // It is used by XTLS to determine if switch to raw copy mode, It is used by Vision to calculate padding
 type TrafficState struct {
+	// Both directions inspect the same TLS handshake. Direction-specific
+	// padding and raw I/O are owned by their respective reader or writer.
+	filterMu   sync.Mutex
+	filterDone atomic.Bool
+
 	UserUUID               []byte
 	NumberOfPacketToFilter int
 	EnableXtls             bool
@@ -221,12 +228,14 @@ func (w *VisionReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 		return buffer, err
 	}
 
-	if *withinPaddingBuffers || w.trafficState.NumberOfPacketToFilter > 0 {
+	if *withinPaddingBuffers || w.trafficState.filteringTLS() {
 		mb2 := make(buf.MultiBuffer, 0, len(buffer))
 		for _, b := range buffer {
 			newbuffer := XtlsUnpadding(b, w.trafficState, w.isUplink, w.ctx)
 			if newbuffer.Len() > 0 {
 				mb2 = append(mb2, newbuffer)
+			} else if newbuffer != nil {
+				newbuffer.Release()
 			}
 		}
 		buffer = mb2
@@ -241,9 +250,7 @@ func (w *VisionReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 			errors.LogDebug(w.ctx, "XtlsRead unknown command ", *currentCommand, buffer.Len())
 		}
 	}
-	if w.trafficState.NumberOfPacketToFilter > 0 {
-		XtlsFilterTls(buffer, w.trafficState, w.ctx)
-	}
+	XtlsFilterTls(buffer, w.trafficState, w.ctx)
 
 	if *switchToDirectCopy {
 		// XTLS Vision processes TLS-like conn's input and rawInput
@@ -297,12 +304,31 @@ type VisionWriter struct {
 	testseed []uint32
 }
 
+var defaultTestseed = []uint32{900, 500, 900, 256}
+
+func sanitizeTestseed(testseed []uint32) []uint32 {
+	if len(testseed) < 4 || testseed[1] == 0 || testseed[3] == 0 {
+		return defaultTestseed
+	}
+	if testseed[0] <= uint32(buf.Size) && testseed[1] <= uint32(buf.Size) &&
+		testseed[2] <= uint32(buf.Size) && testseed[3] <= uint32(buf.Size) {
+		return testseed
+	}
+	out := make([]uint32, 4)
+	for i := range 4 {
+		v := testseed[i]
+		if v > uint32(buf.Size) {
+			v = uint32(buf.Size)
+		}
+		out[i] = v
+	}
+	return out
+}
+
 func NewVisionWriter(writer buf.Writer, trafficState *TrafficState, isUplink bool, ctx context.Context, conn net.Conn, ob *session.Outbound, testseed []uint32) *VisionWriter {
 	w := make([]byte, len(trafficState.UserUUID))
 	copy(w, trafficState.UserUUID)
-	if len(testseed) < 4 {
-		testseed = []uint32{900, 500, 900, 256}
-	}
+	testseed = sanitizeTestseed(testseed)
 	return &VisionWriter{
 		Writer:            writer,
 		trafficState:      trafficState,
@@ -347,8 +373,9 @@ func (w *VisionWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		w.directWriteCounter.Add(int64(mb.Len()))
 	}
 
-	if w.trafficState.NumberOfPacketToFilter > 0 {
-		XtlsFilterTls(mb, w.trafficState, w.ctx)
+	var decision visionDecision
+	if *isPadding || !w.trafficState.filterDone.Load() {
+		decision = w.trafficState.filterTLS(mb, w.ctx)
 	}
 
 	if *isPadding {
@@ -359,7 +386,7 @@ func (w *VisionWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 			// in this write and send the rest after the switch (rest)
 			var end int32
 			end, w.recordRemaining, w.recordType = tlsRecordEnd(mb, max(w.recordRemaining, 0), w.recordType)
-			isComplete := w.trafficState.IsTLS && end > 0
+			isComplete := decision.isTLS && end > 0
 			if isComplete && end < mb.Len() {
 				var head buf.MultiBuffer
 				rest, head = buf.SplitSize(mb, end)
@@ -371,16 +398,16 @@ func (w *VisionWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 				mb = head
 			}
 			mb = ReshapeMultiBuffer(w.ctx, mb)
-			longPadding := w.trafficState.IsTLS
+			longPadding := decision.isTLS
 			for i, b := range mb {
 				if isComplete {
-					if w.trafficState.EnableXtls {
+					if decision.enableXtls {
 						*switchToDirectCopy = true
 					}
 					var command byte = CommandPaddingContinue
 					if i == len(mb)-1 {
 						command = CommandPaddingEnd
-						if w.trafficState.EnableXtls {
+						if decision.enableXtls {
 							command = CommandPaddingDirect
 						}
 					}
@@ -388,7 +415,7 @@ func (w *VisionWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 					*isPadding = false // padding going to end
 					longPadding = false
 					continue
-				} else if !w.trafficState.IsTLS12orAbove && w.trafficState.NumberOfPacketToFilter <= 1 { // For compatibility with earlier vision receiver, we finish padding 1 packet early
+				} else if !decision.tls12OrAbove && decision.remaining <= 1 { // For compatibility with earlier vision receiver, we finish padding 1 packet early
 					*isPadding = false
 					mb[i] = XtlsPadding(b, CommandPaddingEnd, &w.writeOnceUserUUID, longPadding, w.ctx, w.testseed)
 					break
@@ -396,7 +423,7 @@ func (w *VisionWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 				var command byte = CommandPaddingContinue
 				if i == len(mb)-1 && !*isPadding {
 					command = CommandPaddingEnd
-					if w.trafficState.EnableXtls {
+					if decision.enableXtls {
 						command = CommandPaddingDirect
 					}
 				}
@@ -490,6 +517,7 @@ func ReshapeMultiBuffer(ctx context.Context, buffer buf.MultiBuffer) buf.MultiBu
 
 // XtlsPadding add padding to eliminate length signature during tls handshake
 func XtlsPadding(b *buf.Buffer, command byte, userUUID *[]byte, longPadding bool, ctx context.Context, testseed []uint32) *buf.Buffer {
+	testseed = sanitizeTestseed(testseed)
 	var contentLen int32 = 0
 	var paddingLen int32 = 0
 	if b != nil {
@@ -499,17 +527,26 @@ func XtlsPadding(b *buf.Buffer, command byte, userUUID *[]byte, longPadding bool
 		l, err := rand.Int(rand.Reader, big.NewInt(int64(testseed[1])))
 		if err != nil {
 			errors.LogDebugInner(ctx, err, "failed to generate padding")
+		} else {
+			paddingLen = int32(l.Int64()) + int32(testseed[2]) - contentLen
 		}
-		paddingLen = int32(l.Int64()) + int32(testseed[2]) - contentLen
 	} else {
 		l, err := rand.Int(rand.Reader, big.NewInt(int64(testseed[3])))
 		if err != nil {
 			errors.LogDebugInner(ctx, err, "failed to generate padding")
+		} else {
+			paddingLen = int32(l.Int64())
 		}
-		paddingLen = int32(l.Int64())
 	}
-	if paddingLen > buf.Size-21-contentLen {
-		paddingLen = buf.Size - 21 - contentLen
+	if paddingLen < 0 {
+		paddingLen = 0
+	}
+	if maxPad := buf.Size - 21 - contentLen; paddingLen > maxPad {
+		if maxPad < 0 {
+			paddingLen = 0
+		} else {
+			paddingLen = maxPad
+		}
 	}
 	newbuffer := buf.New()
 	if userUUID != nil {
@@ -611,8 +648,60 @@ func XtlsUnpadding(b *buf.Buffer, s *TrafficState, isUplink bool, ctx context.Co
 	return newbuffer
 }
 
-// XtlsFilterTls filter and recognize tls 1.3 and other info
+type visionDecision struct {
+	remaining                       int
+	isTLS, tls12OrAbove, enableXtls bool
+}
+
+func (s *TrafficState) filteringTLS() bool {
+	if s.filterDone.Load() {
+		return false
+	}
+	s.filterMu.Lock()
+	defer s.filterMu.Unlock()
+	if s.NumberOfPacketToFilter <= 0 {
+		s.filterDone.Store(true)
+		return false
+	}
+	return true
+}
+
+// Use one coherent decision for the entire write, even if the other
+// direction completes the handshake while padding is being constructed.
+func (s *TrafficState) filterTLS(buffer buf.MultiBuffer, ctx context.Context) visionDecision {
+	if s.filterDone.Load() {
+		return visionDecision{
+			remaining:    0,
+			isTLS:        s.IsTLS,
+			tls12OrAbove: s.IsTLS12orAbove,
+			enableXtls:   s.EnableXtls,
+		}
+	}
+	s.filterMu.Lock()
+	defer s.filterMu.Unlock()
+	if s.NumberOfPacketToFilter > 0 {
+		s.filterTLSLocked(buffer, ctx)
+	}
+	if s.NumberOfPacketToFilter <= 0 {
+		s.filterDone.Store(true)
+	}
+	return visionDecision{
+		remaining:    s.NumberOfPacketToFilter,
+		isTLS:        s.IsTLS,
+		tls12OrAbove: s.IsTLS12orAbove,
+		enableXtls:   s.EnableXtls,
+	}
+}
+
+// XtlsFilterTls updates the shared TLS detection state.
 func XtlsFilterTls(buffer buf.MultiBuffer, trafficState *TrafficState, ctx context.Context) {
+	if trafficState.filterDone.Load() {
+		return
+	}
+	trafficState.filterTLS(buffer, ctx)
+}
+
+func (trafficState *TrafficState) filterTLSLocked(buffer buf.MultiBuffer, ctx context.Context) {
 	for _, b := range buffer {
 		if b == nil {
 			continue
@@ -626,8 +715,10 @@ func XtlsFilterTls(buffer buf.MultiBuffer, trafficState *TrafficState, ctx conte
 				trafficState.IsTLS = true
 				if b.Len() >= 79 && trafficState.RemainingServerHello >= 79 {
 					sessionIdLen := int32(b.Byte(43))
-					cipherSuite := b.BytesRange(43+sessionIdLen+1, 43+sessionIdLen+3)
-					trafficState.Cipher = uint16(cipherSuite[0])<<8 | uint16(cipherSuite[1])
+					if 43+sessionIdLen+3 <= b.Len() {
+						cipherSuite := b.BytesRange(43+sessionIdLen+1, 43+sessionIdLen+3)
+						trafficState.Cipher = uint16(cipherSuite[0])<<8 | uint16(cipherSuite[1])
+					}
 				} else {
 					errors.LogDebug(ctx, "XtlsFilterTls short server hello, tls 1.2 or older? ", b.Len(), " ", trafficState.RemainingServerHello)
 				}

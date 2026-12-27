@@ -139,6 +139,7 @@ type ReceivingWorker struct {
 	acklist    *AckList
 	nextNumber uint32
 	windowSize uint32
+	closed     bool
 }
 
 func NewReceivingWorker(kcp *Connection) *ReceivingWorker {
@@ -153,8 +154,15 @@ func NewReceivingWorker(kcp *Connection) *ReceivingWorker {
 
 func (w *ReceivingWorker) Release() {
 	w.Lock()
+	w.closed = true
 	buf.ReleaseMulti(w.leftOver)
 	w.leftOver = nil
+	if w.window != nil {
+		for k, seg := range w.window.cache {
+			seg.Release()
+			delete(w.window.cache, k)
+		}
+	}
 	w.Unlock()
 }
 
@@ -171,7 +179,8 @@ func (w *ReceivingWorker) ProcessSegment(seg *DataSegment) {
 
 	number := seg.Number
 	idx := number - w.nextNumber
-	if idx >= w.windowSize {
+	if w.closed || idx >= w.windowSize {
+		seg.Release()
 		return
 	}
 	w.acklist.Clear(seg.SendingNext)
@@ -183,6 +192,13 @@ func (w *ReceivingWorker) ProcessSegment(seg *DataSegment) {
 }
 
 func (w *ReceivingWorker) ReadMultiBuffer() buf.MultiBuffer {
+	w.Lock()
+	defer w.Unlock()
+	return w.readMultiBufferLocked()
+}
+
+// The caller holds w.Lock until any unread bytes are back in leftOver.
+func (w *ReceivingWorker) readMultiBufferLocked() buf.MultiBuffer {
 	if w.leftOver != nil {
 		mb := w.leftOver
 		w.leftOver = nil
@@ -191,8 +207,6 @@ func (w *ReceivingWorker) ReadMultiBuffer() buf.MultiBuffer {
 
 	mb := make(buf.MultiBuffer, 0, 32)
 
-	w.Lock()
-	defer w.Unlock()
 	for {
 		seg := w.window.Remove(w.nextNumber)
 		if seg == nil {
@@ -209,7 +223,9 @@ func (w *ReceivingWorker) ReadMultiBuffer() buf.MultiBuffer {
 }
 
 func (w *ReceivingWorker) Read(b []byte) int {
-	mb := w.ReadMultiBuffer()
+	w.Lock()
+	defer w.Unlock()
+	mb := w.readMultiBufferLocked()
 	if mb.IsEmpty() {
 		return 0
 	}

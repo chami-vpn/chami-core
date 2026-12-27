@@ -131,7 +131,7 @@ func (c *UConn) VerifyPeerCertificate(rawCerts [][]byte, verifiedChains [][]*x50
 	return nil
 }
 
-func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destination) (net.Conn, error) {
+func clientHandshake(c net.Conn, config *Config, ctx context.Context, dest net.Destination) (*UConn, error) {
 	localAddr := c.LocalAddr().String()
 	uConn := &UConn{
 		Config: config,
@@ -195,21 +195,48 @@ func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destinati
 	if err := handshake.HandshakeContext(ctx); err != nil {
 		return nil, err
 	}
+	return uConn, nil
+}
+
+func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destination) (net.Conn, error) {
+	uConn, err := clientHandshake(c, config, ctx, dest)
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	localAddr := c.LocalAddr().String()
 	if config.Show {
 		fmt.Printf("REALITY localAddr: %v\tuConn.Verified: %v\n", localAddr, uConn.Verified)
 	}
 	if !uConn.Verified {
 		errors.LogError(ctx, "REALITY: received real certificate (potential MITM or redirection)")
+		spiderY := func(idx int) int64 {
+			if idx < len(config.SpiderY) {
+				return config.SpiderY[idx]
+			}
+			return 0
+		}
 		go func() {
+			defer c.Close()
+			var dialOnce sync.Once
 			browser, userAgent := tls.GetBrowser(config.Fingerprint)
 			client := &http.Client{
+				Timeout: 30 * time.Second,
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
 				Transport: &http2.Transport{
 					Browser: browser,
 					DialTLSContext: func(ctx context.Context, network, addr string, cfg *gotls.Config) (net.Conn, error) {
 						if config.Show {
 							fmt.Printf("REALITY localAddr: %v\tDialTLSContext\n", localAddr)
 						}
-						return uConn, nil
+						var handoff net.Conn
+						dialOnce.Do(func() { handoff = uConn })
+						if handoff == nil {
+							return nil, errors.New("REALITY: fallback connection already consumed")
+						}
+						return handoff, nil
 					},
 				},
 			}
@@ -250,21 +277,26 @@ func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destinati
 				}
 				times := 1
 				if !first {
-					times = int(crypto.RandBetween(config.SpiderY[4], config.SpiderY[5]))
+					times = int(crypto.RandBetween(spiderY(4), spiderY(5)))
 				}
 				for j := 0; j < times; j++ {
 					if !first && j == 0 {
 						req.Header.Set("Referer", firstURL)
 					}
-					req.AddCookie(&http.Cookie{Name: "padding", Value: strings.Repeat("0", int(crypto.RandBetween(config.SpiderY[0], config.SpiderY[1])))})
+					padLen := int(crypto.RandBetween(spiderY(0), spiderY(1)))
+					if padLen < 0 {
+						padLen = 0
+					}
+					req.AddCookie(&http.Cookie{Name: "padding", Value: strings.Repeat("0", padLen)})
 					if resp, err = client.Do(req); err != nil {
 						break
 					}
-					defer resp.Body.Close()
-					req.Header.Set("Referer", req.URL.String())
-					if body, err = io.ReadAll(resp.Body); err != nil {
+					body, err = io.ReadAll(resp.Body)
+					resp.Body.Close()
+					if err != nil {
 						break
 					}
+					req.Header.Set("Referer", req.URL.String())
 					maps.Lock()
 					for _, m := range href.FindAllSubmatch(body, -1) {
 						m[1] = bytes.TrimPrefix(m[1], prefix)
@@ -280,18 +312,29 @@ func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destinati
 					}
 					maps.Unlock()
 					if !first {
-						time.Sleep(time.Duration(crypto.RandBetween(config.SpiderY[6], config.SpiderY[7])) * time.Millisecond) // interval
+						interval := time.Duration(crypto.RandBetween(spiderY(6), spiderY(7))) * time.Millisecond
+						if interval > 0 {
+							time.Sleep(interval) // interval
+						}
 					}
 				}
 			}
 			get(true)
-			concurrency := int(crypto.RandBetween(config.SpiderY[2], config.SpiderY[3]))
+			concurrency := int(crypto.RandBetween(spiderY(2), spiderY(3)))
+			var requests sync.WaitGroup
 			for i := 0; i < concurrency; i++ {
-				go get(false)
+				requests.Go(func() { get(false) })
 			}
-			// Do not close the connection
+			requests.Wait()
 		}()
-		time.Sleep(time.Duration(crypto.RandBetween(config.SpiderY[8], config.SpiderY[9])) * time.Millisecond) // return
+		if delay := time.Duration(crypto.RandBetween(spiderY(8), spiderY(9))) * time.Millisecond; delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+			case <-timer.C:
+			}
+		}
 		return nil, errors.New("REALITY: processed invalid connection")
 	}
 	return uConn, nil
