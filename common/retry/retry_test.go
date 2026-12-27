@@ -2,6 +2,7 @@ package retry_test
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -93,4 +94,21 @@ func TestExponentialBackoff(t *testing.T) {
 	if v := int64(duration / time.Millisecond); v < 4000 {
 		t.Error("duration: ", v)
 	}
+}
+
+func TestBackoffContextRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		attempts := 0
+		err := ExponentialBackoffContext(t.Context(), 5, 200).On(func() error {
+			attempts++
+			if attempts < 4 {
+				return errorTestOnly
+			}
+			return nil
+		})
+		if err != nil || attempts != 4 || time.Since(start) != 600*time.Millisecond {
+			t.Fatalf("attempts=%d elapsed=%s err=%v", attempts, time.Since(start), err)
+		}
+	})
 }

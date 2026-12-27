@@ -36,8 +36,9 @@ func (s *Subscriber) IsClosed() bool {
 
 type Service struct {
 	sync.RWMutex
-	subs  map[string][]*Subscriber
-	ctask *task.Periodic
+	closed bool
+	subs   map[string][]*Subscriber
+	ctask  *task.Periodic
 }
 
 func NewService() *Service {
@@ -51,13 +52,23 @@ func NewService() *Service {
 	return s
 }
 
+// Close stops the periodic cleanup task and clears all subscribers.
+func (s *Service) Close() error {
+	s.Lock()
+	s.closed = true
+	s.subs = nil
+	err := s.ctask.Close()
+	s.Unlock()
+	return err
+}
+
 // Cleanup cleans up internal caches of subscribers.
 // Visible for testing only.
 func (s *Service) Cleanup() error {
 	s.Lock()
 	defer s.Unlock()
 
-	if len(s.subs) == 0 {
+	if s.closed || len(s.subs) == 0 {
 		return errors.New("nothing to do")
 	}
 
@@ -87,9 +98,14 @@ func (s *Service) Subscribe(name string) *Subscriber {
 		done:   done.New(),
 	}
 	s.Lock()
+	if s.closed {
+		s.Unlock()
+		_ = sub.Close()
+		return sub
+	}
 	s.subs[name] = append(s.subs[name], sub)
-	s.Unlock()
 	common.Must(s.ctask.Start())
+	s.Unlock()
 	return sub
 }
 

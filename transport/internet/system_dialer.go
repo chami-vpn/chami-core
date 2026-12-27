@@ -5,6 +5,7 @@ import (
 	go_errors "errors"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -15,11 +16,54 @@ import (
 	"github.com/xtls/xray-core/common/session"
 )
 
+type registeredController struct {
+	id uint64
+	fn func(network, address string, c syscall.RawConn) error
+}
+
 var (
 	Controllers           []func(network, address string, c syscall.RawConn) error
 	ControllersLock       sync.Mutex
+	registeredControllers []registeredController
+	nextControllerID      uint64
+	dialerInterfaceGen    atomic.Uint64
 	effectiveSystemDialer SystemDialer = &DefaultSystemDialer{}
 )
+
+// BumpDialerInterfaceGeneration increments the generation counter whenever an
+// active outbound interface selector switches to a different network interface.
+func BumpDialerInterfaceGeneration() {
+	dialerInterfaceGen.Add(1)
+}
+
+// DialerInterfaceGeneration reports the current outbound interface generation.
+func DialerInterfaceGeneration() uint64 {
+	return dialerInterfaceGen.Load()
+}
+
+// HasControllers reports whether any dialer controllers are currently registered.
+func HasControllers() bool {
+	ControllersLock.Lock()
+	defer ControllersLock.Unlock()
+	return len(Controllers) > 0 || len(registeredControllers) > 0
+}
+
+// SnapshotControllers returns a race-free snapshot of both directly-added
+// Controllers and cleanup-managed controllers.
+func SnapshotControllers() []func(network, address string, c syscall.RawConn) error {
+	ControllersLock.Lock()
+	defer ControllersLock.Unlock()
+	total := len(Controllers) + len(registeredControllers)
+	if total == 0 {
+		return nil
+	}
+	cp := make([]func(network, address string, c syscall.RawConn) error, 0, total)
+	cp = append(cp, Controllers...)
+	for _, rc := range registeredControllers {
+		cp = append(cp, rc.fn)
+	}
+	return cp
+}
 
 type SystemDialer interface {
 	Dial(ctx context.Context, source net.Address, destination net.Destination, sockopt *SocketConfig) (net.Conn, error)
@@ -53,9 +97,58 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
 	errors.LogDebug(ctx, "dialing to "+dest.String())
 
 	if dest.Network == net.Network_UDP {
-		destAddr, err := net.ResolveUDPAddr("udp", dest.NetAddr())
-		if err != nil {
-			return nil, err
+		var destAddr *net.UDPAddr
+		if dest.Address.Family().IsIP() {
+			destAddr = &net.UDPAddr{
+				IP:   dest.Address.IP(),
+				Port: int(dest.Port),
+			}
+		} else {
+			var resolvedIP net.IP
+			var resolvedZone string
+			switch {
+			case src != nil && src != net.AnyIP && src.Family().IsIPv4():
+				ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", dest.Address.Domain())
+				if err != nil {
+					return nil, err
+				}
+				if len(ips) > 0 {
+					resolvedIP = ips[0]
+				}
+			case (src != nil && src != net.AnyIP && src.Family().IsIPv6()) || (sockopt != nil && sockopt.V6Only):
+				addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip6", dest.Address.Domain())
+				if err != nil {
+					return nil, err
+				}
+				if len(addrs) > 0 {
+					resolvedIP = net.IP(addrs[0].AsSlice())
+					resolvedZone = addrs[0].Zone()
+				}
+			default:
+				addrs, err := net.DefaultResolver.LookupIPAddr(ctx, dest.Address.Domain())
+				if err != nil {
+					return nil, err
+				}
+				for _, a := range addrs {
+					if a.IP.To4() != nil {
+						resolvedIP = a.IP
+						resolvedZone = a.Zone
+						break
+					}
+				}
+				if resolvedIP == nil && len(addrs) > 0 {
+					resolvedIP = addrs[0].IP
+					resolvedZone = addrs[0].Zone
+				}
+			}
+			if resolvedIP == nil {
+				return nil, errors.New("no IP address resolved for ", dest.Address.Domain())
+			}
+			destAddr = &net.UDPAddr{
+				IP:   resolvedIP,
+				Port: int(dest.Port),
+				Zone: resolvedZone,
+			}
 		}
 		srcAddr := resolveSrcAddr(net.Network_UDP, src)
 		if srcAddr == nil {
@@ -71,10 +164,11 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
 			}
 		}
 		var lc net.ListenConfig
-		if sockopt != nil || len(Controllers) > 0 {
+		ctls := SnapshotControllers()
+		if sockopt != nil || len(ctls) > 0 {
 			lc.Control = func(network, _ string, c syscall.RawConn) error {
 				// ListenPacket supplies a local address; dialer controllers need the destination.
-				for _, ctl := range Controllers {
+				for _, ctl := range ctls {
 					if err := ctl(network, destAddr.String(), c); err != nil {
 						return errors.New("failed to apply external controller").Base(err)
 					}
@@ -148,12 +242,13 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
 		KeepAliveConfig: keepAliveConfig,
 	}
 
-	if sockopt != nil || len(Controllers) > 0 {
+	ctls := SnapshotControllers()
+	if sockopt != nil || len(ctls) > 0 {
 		if sockopt != nil && sockopt.TcpMptcp {
 			dialer.SetMultipathTCP(true)
 		}
 		dialer.Control = func(network, address string, c syscall.RawConn) error {
-			for _, ctl := range Controllers {
+			for _, ctl := range ctls {
 				if err := ctl(network, address, c); err != nil {
 					return errors.New("failed to apply external controller").Base(err)
 				}
@@ -253,6 +348,42 @@ func RegisterDialerController(ctl func(network, address string, c syscall.RawCon
 	}
 
 	return nil
+}
+
+// RegisterDialerControllerWithCleanup adds a dialer controller and returns a
+// cleanup function that removes that exact registration without disturbing
+// controllers added directly to exported Controllers.
+func RegisterDialerControllerWithCleanup(ctl func(network, address string, c syscall.RawConn) error) (func(), error) {
+	if ctl == nil {
+		return nil, errors.New("nil listener controller")
+	}
+
+	ControllersLock.Lock()
+	nextControllerID++
+	id := nextControllerID
+	registeredControllers = append(registeredControllers, registeredController{id: id, fn: ctl})
+	ControllersLock.Unlock()
+
+	var once sync.Once
+	unregister := func() {
+		once.Do(func() {
+			ControllersLock.Lock()
+			defer ControllersLock.Unlock()
+			for i, rc := range registeredControllers {
+				if rc.id == id {
+					registeredControllers = append(registeredControllers[:i], registeredControllers[i+1:]...)
+					break
+				}
+			}
+		})
+	}
+
+	_, ok := effectiveSystemDialer.(*DefaultSystemDialer)
+	if !ok {
+		return unregister, errors.New("RegisterListenerController not supported in custom dialer")
+	}
+
+	return unregister, nil
 }
 
 type FakePacketConn struct {
