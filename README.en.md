@@ -14,7 +14,7 @@
 
 [**Release 1.2.4**](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.4) includes source code based on [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349)). [Compare with 1.2.3 →](https://github.com/chami-vpn/chami-core/compare/v1.2.3...v1.2.4)
 
-**1.2.4** delivers a comprehensive multi-pass security and stability audit: eliminates nil-deref panics and DoS vectors across `infra/conf` (`PortList`, `SplitHTTP` `sessionIDLength`, `O(V+E)` `dialerProxy` graph validation, `sendThrough` CIDR, `ReadCert`), adds side-effect-free `ValidateJSONConfig` and registry-free `geodata.ValidateIPRules`/`ValidateDomainRules`, hardens VLESS `testpre`, non-blocking TUN `t.raw.Control` + UDP `EAGAIN`/`ENOBUFS` drop, Hysteria2 ECH re-fetch, SplitHTTP HTTP/3 `clientCtx`, mKCP/MASQUE/gRPC buffer ownership, `QUICNameServer` (`DialSystem` + `DialerInterfaceGeneration`), `NewLocalDNSClient` timeout, `TimeoutWrapperReader`, `task.Periodic`, `app/log`/`common/log`, and expands CI with the full `./infra/conf` suite, cross-OS `go vet`, and `freebsd/amd64` builds. See the [changelog (RU)](CHANGELOG.md) for details.
+Release 1.2.4 improves profile validation, TUN UDP routing and connection recovery. The [changelog](CHANGELOG.md) covers the release and subsequent development.
 
 ## Quick start
 
@@ -49,13 +49,13 @@ Use separate outbounds for multiple servers. Standard Xray validation applies af
 
 | Area | Behavior |
 | --- | --- |
-| [UDP over TUN](proxy/tun/udp_fullcone.go) & [Freedom](proxy/freedom/tun_mapping.go) | Per-destination routing with per-flow queue bounds and LRU eviction; shared direct UDP ports use a single demux reader without duplicating FDs; `tun_android.go` validates FDs and never closes the caller's VPN FD. |
-| [DNS](app/dns/negative_cache_test.go) | Empty replies without SOA and `SERVFAIL`/`REFUSED`/`FORMERR` are not cached for `DefaultTTL`; shared queries have a bounded deadline; DoH/QUIC/TCP/UDP release resources and serialize cache updates on cancellation; combined A/AAAA queries keep a valid family on partial failure. |
-| [VLESS](proxy/vless/outbound), [Vision](proxy/proxy.go) & [REALITY](transport/internet/reality) | Cancellation interrupts retry delays; `testpre` backs off, waits for demand, and checks wall-clock expiry; Vision uses a lock-free fast path after TLS inspection; failed TLS/REALITY handshakes close sockets. |
-| [XHTTP](transport/internet/splithttp) | Adapted to `common/http2` preserving `ConnectionState()` for ALPN and isolating `ALPNTransport` callers on cancel. In `packet-up`, tracks in-flight uploads across XMUX rotation, disables 3xx redirects, validates responses, and releases remainder buffers on error. |
-| [Hysteria2](transport/internet/hysteria) & [mKCP](transport/internet/kcp) | `dialer.Close()` interrupts active Hysteria2 dials and preserves `draining` streams until replacement auth succeeds; mKCP synchronizes reads, buffers, and deadlines. |
-| [gRPC](transport/internet/grpc) & [TLS](transport/internet/tls/config.go) | Defers dialing until the first RPC with cancellation guards; releases streams and pools cleanly; reloads TLS/OCSP certs atomically with automatic ticker cleanup. |
-| [Core](core/runtime/instance.go), [Logger](app/log/log.go) & [Timeouts](common/signal/timer.go) | LIFO stacks for global `SystemDialer` and `logHandler` on `Close()` preserving `RestartLogger`, prevents double `Start()`, adds atomic `filesystem.SetFileReader`, and prevents superseded timers from closing active connections. |
+| [UDP over TUN](proxy/tun/udp_fullcone.go) and [Freedom](proxy/freedom/tun_mapping.go) | Each destination gets its own routing decision, even on a shared socket. Direct flows matching one rule can share an external port. |
+| [DNS](app/dns/negative_cache_test.go) | A successful A or AAAA result remains available when the other lookup fails. The resolver limits query time and respects negative response lifetimes. |
+| [VLESS](proxy/vless/outbound), [Vision](proxy/proxy.go) and [REALITY](transport/internet/reality) | Cancellation interrupts retry delays. A failed TLS or REALITY handshake closes the socket. |
+| [XHTTP](transport/internet/splithttp) | XMUX rotation accounts for active `packet-up` requests. Cancelling one caller during ALPN negotiation leaves other callers running. |
+| [Hysteria2](transport/internet/hysteria) and [mKCP](transport/internet/kcp) | New Hysteria2 connections can use a fresh session when outgoing packets go unanswered. mKCP synchronizes reads, deadlines and buffer cleanup. |
+| [gRPC](transport/internet/grpc) and [TLS](transport/internet/tls/config.go) | gRPC clients dial on the first RPC and serialize sends with stream closure. TLS certificate reloads are synchronized with reads. |
+| [Core](core/runtime/instance.go), [logging](app/log/log.go) and [timers](common/signal/timer.go) | Closing a temporary instance restores the previous dialer and log handler. Replacing a timeout invalidates the previous check. |
 
 ## Build the CLI
 
@@ -103,7 +103,7 @@ Expect `Configuration OK.`. To check your own file, run `./chami-core run -test 
 
 | Platform | Coverage for 1.2.4 |
 | --- | --- |
-| Linux | x86-64 and ARM64 builds; CI `go vet` and `-race` package/end-to-end tests across all 39 modified packages (including full `./infra/conf`, `app/dns`, `app/router`, `common/buf`, `common/net`, `common/signal/pubsub`, `common/geodata`, `common/http2`, `splithttp`, `proxy/tun`, `proxy/freedom`, `grpc`, `hysteria`, `kcp`, Vision and Shadowsocks UDP) |
+| Linux | x86-64 and ARM64 builds. [CI](.github/workflows/core-ci.yml) runs `go vet` on selected packages and race tests including HTTP, gRPC, VLESS Vision and Shadowsocks UDP. |
 | macOS | Cross-compilation for x86-64 and ARM64 and cross-OS `go vet` in CI; local `-race` test runs on macOS ARM64 |
 | Windows | Cross-compilation for x86-64 and ARM64 and cross-OS `go vet` in CI |
 | FreeBSD | Cross-compilation for x86-64 and cross-OS `go vet` in CI |

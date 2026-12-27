@@ -14,7 +14,7 @@
 
 [**Версия 1.2.4**](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.4) основана на [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349)). Релиз содержит исходный код. [Сравнить с 1.2.3 →](https://github.com/chami-vpn/chami-core/compare/v1.2.3...v1.2.4)
 
-В **1.2.4** выполнен глубокий многоэтапный аудит безопасности и стабильности ядра: устранены nil-паники и DoS-векторы в `infra/conf` (`PortList`, `SplitHTTP` `sessionIDLength`, `dialerProxy` DFS за `O(V+E)`, `sendThrough` CIDR, `ReadCert`), добавлены безпобочная валидация `ValidateJSONConfig` и реестронезависимые `geodata.ValidateIPRules`/`ValidateDomainRules`, исправлены VLESS `testpre`, TUN `t.raw.Control` и дроп UDP на `EAGAIN`/`ENOBUFS`, Hysteria2 + ECH, HTTP/3 `clientCtx`, утечки буферов mKCP/MASQUE/gRPC, `QUICNameServer` (`DialSystem` + `DialerInterfaceGeneration`), таймаут `NewLocalDNSClient`, `TimeoutWrapperReader`, `task.Periodic`, `app/log`/`common/log`, а в CI добавлены полный прогон `./infra/conf`, кросс-платформенный `go vet` и сборка `freebsd/amd64`. Подробнее в [истории версий](CHANGELOG.md).
+В 1.2.4 улучшены проверка профилей, обработка UDP в TUN и восстановление соединений. Подробности и изменения после последнего релиза собраны в [истории версий](CHANGELOG.md).
 
 ## Быстрый старт
 
@@ -49,13 +49,13 @@ go list -m github.com/xtls/xray-core
 
 | Область | Поведение |
 | --- | --- |
-| [UDP в TUN](proxy/tun/udp_fullcone.go) и [Freedom](proxy/freedom/tun_mapping.go) | Раздельная маршрутизация для каждого адресата с попоточным лимитом очереди и LRU-вытеснением; общий внешний UDP-сокет работает через единый демультиплексор без дублирования FD; `tun_android.go` проверяет FD и не закрывает дескриптор приложения. |
-| [DNS](app/dns/negative_cache_test.go) | Пустой ответ без SOA и `SERVFAIL`/`REFUSED`/`FORMERR` не кэшируются на `DefaultTTL`; общий запрос ограничен по времени; DoH/QUIC/TCP/UDP освобождают ресурсы и сериализуют запись кэша при отмене; при запросе A и AAAA сохраняется действующее семейство. |
-| [VLESS](proxy/vless/outbound), [Vision](proxy/proxy.go) и [REALITY](transport/internet/reality) | Отмена прерывает ожидание ретраев; `testpre` использует backoff, ожидание спроса и wall-clock проверку срока; синхронизация Vision с быстрым lock-free путём; закрытие сокета при ошибке TLS/REALITY. |
-| [XHTTP](transport/internet/splithttp) | Работает поверх `common/http2` с сохранением `ConnectionState()` для ALPN и защитой от отмены лидера `ALPNTransport`. В `packet-up` учитываются активные загрузки при ротации XMUX, отключены редиректы 3xx, проверяются ответы сервера и освобождаются буферы при ошибке. |
-| [Hysteria2](transport/internet/hysteria) и [mKCP](transport/internet/kcp) | Вызов `dialer.Close()` прерывает активный dial Hysteria2, сохраняя `draining`-потоки до успешной авторизации новой сессии; в mKCP синхронизированы чтение, буферы и дедлайны. |
-| [gRPC](transport/internet/grpc) и [TLS](transport/internet/tls/config.go) | Отложенное подключение до первого RPC с проверками отмены; закрытие туннеля и пула без утечек; атомарное обновление TLS/OCSP-сертификатов с автоостановкой тикера. |
-| [Ядро](core/runtime/instance.go), [логгер](app/log/log.go) и [тайм-ауты](common/signal/timer.go) | LIFO-стек глобальных `SystemDialer` и `logHandler` при `Close()` с сохранением `RestartLogger`, защита от повторного `Start()`, атомарный `filesystem.SetFileReader`, устойчивые `ActivityTimer`. |
+| [UDP в TUN](proxy/tun/udp_fullcone.go) и [Freedom](proxy/freedom/tun_mapping.go) | Ядро выбирает маршрут отдельно для каждого адресата, даже когда приложение использует один сокет. Для прямого трафика по одному правилу оно может сохранить общий внешний порт. |
+| [DNS](app/dns/negative_cache_test.go) | Если запрос A или AAAA завершился ошибкой, успешный ответ другого семейства остаётся доступен. Ядро ограничивает время ожидания и учитывает срок действия отрицательных ответов. |
+| [VLESS](proxy/vless/outbound), [Vision](proxy/proxy.go) и [REALITY](transport/internet/reality) | При отмене подключения ядро прерывает ожидание повтора. При ошибке рукопожатия TLS или REALITY оно закрывает сокет. |
+| [XHTTP](transport/internet/splithttp) | Смена соединения XMUX учитывает активные запросы `packet-up`. Отмена одного запроса не прерывает параллельные запросы при выборе протокола через ALPN. |
+| [Hysteria2](transport/internet/hysteria) и [mKCP](transport/internet/kcp) | Если сессия Hysteria2 перестала отвечать на исходящие пакеты, новое подключение может открыть другую сессию. В mKCP согласованы чтение, тайм-ауты и очистка буферов. |
+| [gRPC](transport/internet/grpc) и [TLS](transport/internet/tls/config.go) | Клиент gRPC открывает соединение при первом вызове и согласует отправку с закрытием потока. Обновление сертификатов TLS синхронизировано с их чтением. |
+| [Ядро](core/runtime/instance.go), [журнал](app/log/log.go) и [таймеры](common/signal/timer.go) | При остановке временного экземпляра восстанавливаются предыдущие настройки исходящих соединений и журнала. Замена тайм-аута отменяет старую проверку. |
 
 ## Сборка
 
@@ -103,7 +103,7 @@ printf '%s\n' '{"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"act
 
 | Платформа | Что проверено для 1.2.4 |
 | --- | --- |
-| Linux | Сборка для x86-64 и ARM64; `go vet` и пакетные/сквозные тесты с `-race` в CI по всем 39 изменённым пакетам (включая полный `./infra/conf`, `app/dns`, `app/router`, `common/buf`, `common/net`, `common/signal/pubsub`, `common/geodata`, `common/http2`, `splithttp`, `proxy/tun`, `proxy/freedom`, `grpc`, `hysteria`, `kcp`, Vision и Shadowsocks UDP) |
+| Linux | Сборки для x86-64 и ARM64. В [CI](.github/workflows/core-ci.yml) выполняются `go vet` для выбранных пакетов и тесты с `-race`, включая HTTP, gRPC, VLESS Vision и Shadowsocks UDP. |
 | macOS | Кросс-сборка для x86-64 и ARM64 и cross-OS `go vet` в CI; локальные тесты с `-race` на macOS ARM64 |
 | Windows | Кросс-сборка для x86-64 и ARM64 и cross-OS `go vet` в CI |
 | FreeBSD | Кросс-сборка для x86-64 и cross-OS `go vet` в CI |
