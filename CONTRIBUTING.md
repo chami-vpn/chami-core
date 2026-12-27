@@ -21,14 +21,14 @@ go mod verify
 go vet -mod=readonly ./common/buf ./common/geodata ./common/net ./common/net/cnc ./common/retry ./common/session ./common/signal ./common/signal/pubsub ./common/task \
   ./common/http2 ./common/log ./common/platform/filesystem ./core ./core/runtime \
   ./app/proxyman/outbound ./app/dispatcher ./app/dns ./app/dns/localdns ./app/log ./app/router ./infra/conf ./infra/conf/serial \
-  ./proxy ./proxy/freedom ./proxy/hysteria ./proxy/masque ./proxy/tun ./proxy/vless/outbound \
+  ./proxy ./proxy/http ./proxy/freedom ./proxy/hysteria ./proxy/masque ./proxy/tun ./proxy/vless/outbound \
   ./transport/internet ./transport/internet/grpc/... ./transport/internet/hysteria \
   ./transport/internet/kcp ./transport/internet/raw ./transport/internet/reality \
   ./transport/internet/splithttp ./transport/internet/tls ./transport/internet/xdrive
 go test -mod=readonly -race -count=1 ./common/buf ./common/net ./common/net/cnc ./common/retry ./common/signal ./common/signal/pubsub ./common/task \
   ./common/http2 ./common/log ./common/platform/filesystem ./core ./core/runtime \
   ./app/proxyman/outbound ./app/dispatcher ./app/dns/localdns ./app/log \
-  ./proxy ./proxy/shadowsocks ./proxy/freedom ./proxy/tun ./proxy/hysteria ./proxy/masque ./proxy/vless/outbound \
+  ./proxy ./proxy/http ./proxy/shadowsocks ./proxy/freedom ./proxy/tun ./proxy/hysteria ./proxy/masque ./proxy/vless/outbound \
   ./transport/internet ./transport/internet/grpc/... ./transport/internet/hysteria ./transport/internet/kcp \
   ./transport/internet/reality ./transport/internet/raw ./transport/internet/splithttp \
   ./transport/internet/xdrive
@@ -46,6 +46,15 @@ go test -mod=readonly -race -count=1 \
   ./app/dns
 go test -mod=readonly -race -count=1 ./infra/conf ./infra/conf/serial
 go test -mod=readonly -race -count=1 -run '^TestValidate' ./common/geodata
+```
+
+### Сквозные проверки
+
+Сценарии HTTP, gRPC, VLESS Vision и Shadowsocks UDP запускают клиент и сервер в отдельных процессах. Установите `GOFLAGS` для дочерних сборок. В [CI](.github/workflows/core-ci.yml) дополнительно проверяются отчёты детектора гонок из обоих процессов.
+
+```sh
+GOFLAGS="-race -mod=readonly" go test -count=2 -timeout=3m \
+  -run '^Test(HttpBasicAuth|HTTPConnectMethod|GRPC(MultiMode)?|VlessXtlsVision(Reality)?|ShadowsocksAES128GCMUDP)$' ./testing/scenarios
 ```
 
 ### Проверка в приложении

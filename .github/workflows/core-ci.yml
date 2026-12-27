@@ -31,7 +31,7 @@ jobs:
           go vet -mod=readonly ./common/buf ./common/geodata ./common/net ./common/net/cnc ./common/retry ./common/session ./common/signal ./common/signal/pubsub ./common/task \
             ./common/http2 ./common/log ./common/platform/filesystem ./core ./core/runtime \
             ./app/proxyman/outbound ./app/dispatcher ./app/dns ./app/dns/localdns ./app/log ./app/router ./infra/conf ./infra/conf/serial \
-            ./proxy ./proxy/freedom ./proxy/hysteria ./proxy/masque ./proxy/tun ./proxy/vless/outbound \
+            ./proxy ./proxy/http ./proxy/freedom ./proxy/hysteria ./proxy/masque ./proxy/tun ./proxy/vless/outbound \
             ./transport/internet ./transport/internet/grpc/... ./transport/internet/hysteria \
             ./transport/internet/kcp ./transport/internet/raw ./transport/internet/reality \
             ./transport/internet/splithttp ./transport/internet/tls ./transport/internet/xdrive
@@ -46,7 +46,7 @@ jobs:
           go test -mod=readonly -race -count=1 ./common/buf ./common/net ./common/net/cnc ./common/retry ./common/signal ./common/signal/pubsub ./common/task \
             ./common/http2 ./common/log ./common/platform/filesystem ./core ./core/runtime \
             ./app/proxyman/outbound ./app/dispatcher ./app/dns/localdns ./app/log \
-            ./proxy ./proxy/shadowsocks ./proxy/freedom ./proxy/tun ./proxy/hysteria ./proxy/masque ./proxy/vless/outbound \
+            ./proxy ./proxy/http ./proxy/shadowsocks ./proxy/freedom ./proxy/tun ./proxy/hysteria ./proxy/masque ./proxy/vless/outbound \
             ./transport/internet ./transport/internet/grpc/... ./transport/internet/hysteria ./transport/internet/kcp \
             ./transport/internet/reality ./transport/internet/raw ./transport/internet/splithttp \
             ./transport/internet/xdrive
@@ -59,7 +59,7 @@ jobs:
             ./app/dns
           go test -mod=readonly -race -count=1 ./infra/conf ./infra/conf/serial
           go test -mod=readonly -race -count=1 -run '^TestValidate' ./common/geodata
-      - name: Vision and Shadowsocks UDP race checks
+      - name: HTTP, gRPC, Vision and Shadowsocks UDP race checks
         shell: bash
         run: |
           # The scenario harness builds separate client and server binaries.
@@ -69,7 +69,7 @@ jobs:
           export GORACE="log_path=$logs/race halt_on_error=1"
           result=0
           go test -count=2 -timeout=3m \
-            -run '^Test(VlessXtlsVision(Reality)?|ShadowsocksAES128GCMUDP)$' ./testing/scenarios || result=$?
+            -run '^Test(HttpBasicAuth|HTTPConnectMethod|GRPC(MultiMode)?|VlessXtlsVision(Reality)?|ShadowsocksAES128GCMUDP)$' ./testing/scenarios || result=$?
           # The harness can succeed even when a child reported a race.
           if compgen -G "$logs/race.*" > /dev/null; then
             cat "$logs"/race.*
