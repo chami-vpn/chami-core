@@ -45,9 +45,7 @@ type WebhookNotifier struct {
 	seen          sync.Map
 	lastSweep     atomic.Int64
 	mu            sync.RWMutex
-	closed        bool
 	wg            sync.WaitGroup
-	closeOnce     sync.Once
 }
 
 func NewWebhookNotifier(ctx context.Context, cfg *WebhookConfig) (*WebhookNotifier, error) {
@@ -98,17 +96,12 @@ func (h *WebhookNotifier) Fire(ctx routing.Context, outboundTag string) {
 		return
 	}
 
+	// Serialize registration with cancellation so Wait cannot race the first Go.
 	h.mu.RLock()
-	if h.closed {
-		h.mu.RUnlock()
-		return
+	defer h.mu.RUnlock()
+	if h.ctx.Err() == nil {
+		h.wg.Go(func() { h.post(ev) })
 	}
-	h.wg.Add(1)
-	h.mu.RUnlock()
-	go func() {
-		defer h.wg.Done()
-		h.post(ev)
-	}()
 }
 
 func buildEvent(ctx routing.Context, outboundTag string) *event {
@@ -231,12 +224,9 @@ func (h *WebhookNotifier) maybeSweep(now time.Time, ttl time.Duration) {
 
 // Only need to call if the Notifier is really used, otherwise GC can clean it
 func (h *WebhookNotifier) Close() error {
-	h.closeOnce.Do(func() {
-		h.mu.Lock()
-		h.closed = true
-		h.cancel()
-		h.mu.Unlock()
-	})
+	h.mu.Lock()
+	h.cancel()
+	h.mu.Unlock()
 	h.wg.Wait()
 	h.client.CloseIdleConnections()
 	return nil

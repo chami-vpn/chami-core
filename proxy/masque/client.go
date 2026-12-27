@@ -123,20 +123,21 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		cancel()
 	}()
 
+	dial := func(network string) (net.Conn, error) {
+		dialCtx := ctx
+		if timeout := sessionPolicy.Timeouts.Handshake; timeout != 0 {
+			var cancelDial context.CancelFunc
+			dialCtx, cancelDial = context.WithTimeout(ctx, timeout)
+			defer cancelDial()
+		}
+		return t.tnet.DialContext(dialCtx, network, ob.Target.NetAddr())
+	}
 	var reader buf.Reader
 	var writer buf.Writer
 
 	switch ob.Target.Network {
 	case net.Network_TCP:
-		var conn net.Conn
-		var err error
-		if sessionPolicy.Timeouts.Handshake != 0 {
-			timeoutCtx, timeoutCancel := context.WithTimeout(ctx, sessionPolicy.Timeouts.Handshake)
-			conn, err = t.tnet.DialContext(timeoutCtx, "tcp", ob.Target.NetAddr())
-			timeoutCancel()
-		} else {
-			conn, err = t.tnet.DialContext(ctx, "tcp", ob.Target.NetAddr())
-		}
+		conn, err := dial("tcp")
 		if err != nil {
 			return errors.New("failed to create TCP connection").Base(err)
 		}
@@ -144,15 +145,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		reader = buf.NewReader(conn)
 		writer = buf.NewWriter(conn)
 	case net.Network_UDP:
-		var conn net.Conn
-		var err error
-		if sessionPolicy.Timeouts.Handshake != 0 {
-			timeoutCtx, timeoutCancel := context.WithTimeout(ctx, sessionPolicy.Timeouts.Handshake)
-			conn, err = t.tnet.DialContext(timeoutCtx, "udp", ob.Target.NetAddr())
-			timeoutCancel()
-		} else {
-			conn, err = t.tnet.DialContext(ctx, "udp", ob.Target.NetAddr())
-		}
+		conn, err := dial("udp")
 		if err != nil {
 			return errors.New("failed to create UDP connection").Base(err)
 		}
