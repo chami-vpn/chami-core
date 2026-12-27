@@ -341,19 +341,25 @@ func (s staticServer) QueryIP(ctx context.Context, _ string, _ dns.IPOption) ([]
 }
 
 func TestLocalDNSClientDefaultTimeout(t *testing.T) {
-	c := NewLocalDNSClient(dns.IPOption{IPv4Enable: true, IPv6Enable: true})
-	if c.timeoutMs <= 0 {
-		t.Fatalf("NewLocalDNSClient timeoutMs = %v, want > 0", c.timeoutMs)
+	resolver, err := New(t.Context(), &Config{Tag: "local-test", QueryStrategy: QueryStrategy_USE_IP4}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// A Client constructed with zero timeoutMs must still fall back to a non-zero timeout.
-	ipOpt := dns.IPOption{IPv4Enable: true}
-	zeroTimeout := &Client{
-		server:   staticServer{ips: []xnet.IP{net.ParseIP("192.0.2.1")}},
-		ipOption: &ipOpt,
+	defer resolver.Close()
+	if len(resolver.clients) != 1 {
+		t.Fatalf("got %d default resolvers, want one", len(resolver.clients))
 	}
-	ips, _, err := zeroTimeout.QueryIP(t.Context(), "example.com", ipOpt)
-	if err != nil || len(ips) != 1 {
-		t.Fatalf("QueryIP with zero timeoutMs failed: ips=%v err=%v", ips, err)
+	c := resolver.clients[0]
+	if c.Name() != "localhost" || c.tag != "local-test" || c.timeoutMs != 4*time.Second {
+		t.Fatalf("default resolver %q, tag %q, timeout %v", c.Name(), c.tag, c.timeoutMs)
+	}
+	// Exercise the real client's options and deadline without using the host resolver.
+	c.server = staticServer{ips: []xnet.IP{net.ParseIP("192.0.2.1")}}
+	if ips, _, err := c.QueryIP(t.Context(), "example.test", dns.IPOption{IPv4Enable: true}); err != nil || len(ips) != 1 {
+		t.Fatalf("default A lookup: ips=%v err=%v", ips, err)
+	}
+	if _, _, err := c.QueryIP(t.Context(), "example.test", dns.IPOption{IPv6Enable: true}); !errors.Is(err, dns.ErrEmptyResponse) {
+		t.Fatalf("unexpected IPv6 lookup error: %v", err)
 	}
 }
 
