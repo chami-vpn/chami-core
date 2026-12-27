@@ -31,10 +31,14 @@ type Router struct {
 // Route records the selected outbound and the rule that matched.
 type Route struct {
 	*Context
+	fixedUDPRoute     *byte
 	OutboundGroupTags []string
 	OutboundTag       string
 	RuleTag           string
 }
+
+// FixedUDPRoute identifies the matched rule only when it names a fixed outbound.
+func (r *Route) FixedUDPRoute() *byte { return r.fixedUDPRoute }
 
 // Init initializes the Router.
 func (r *Router) Init(ctx context.Context, config *Config, d dns.Client, ohm outbound.Manager, observer observatory.Observatory) error {
@@ -77,7 +81,11 @@ func (r *Router) PickRoute(ctx *Context) (*Route, error) {
 	if rule.Webhook != nil {
 		rule.Webhook.Fire(originalCtx, tag)
 	}
-	return &Route{Context: ctx, OutboundTag: tag, RuleTag: rule.RuleTag}, nil
+	route := &Route{Context: ctx, OutboundTag: tag, RuleTag: rule.RuleTag}
+	if rule.Balancer == nil {
+		route.fixedUDPRoute = &rule.identity
+	}
+	return route, nil
 }
 
 func (r *Router) AddRule(config *serial.TypedMessage, shouldAppend bool) error {

@@ -117,6 +117,22 @@ func (t *fdTun) WriteSegment(header []byte, payload [][]byte, mss int) error {
 }
 
 func (t *fdTun) writev(parts ...[]byte) error {
+	if t.raw != nil {
+		var writeErr error
+		err := t.raw.Control(func(fd uintptr) {
+			for {
+				_, e := unix.Writev(int(fd), parts)
+				if e != unix.EINTR {
+					writeErr = e
+					return
+				}
+			}
+		})
+		if err != nil {
+			return err
+		}
+		return writeErr
+	}
 	t.writeLock.RLock()
 	defer t.writeLock.RUnlock()
 	if t.closed {

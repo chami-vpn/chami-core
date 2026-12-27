@@ -46,7 +46,7 @@ type DNSThenOthersSniffResult struct {
 }
 
 func (f DNSThenOthersSniffResult) IsProtoSubsetOf(protocolName string) bool {
-	return strings.HasPrefix(protocolName, f.protocolOriginalName)
+	return strings.HasPrefix(f.protocolOriginalName, protocolName) || strings.HasPrefix(protocolName, f.protocolOriginalName)
 }
 
 func (DNSThenOthersSniffResult) Protocol() string {
@@ -55,26 +55,4 @@ func (DNSThenOthersSniffResult) Protocol() string {
 
 func (f DNSThenOthersSniffResult) Domain() string {
 	return f.domainName
-}
-
-func newFakeDNSThenOthers(engine dns.FakeDNSEngine, others []protocolSnifferWithMetadata) protocolSnifferWithMetadata {
-	pool, _ := engine.(dns.FakeDNSEngineRev0)
-	return protocolSnifferWithMetadata{protocolSniffer: func(ctx context.Context, payload []byte) (SniffResult, error) {
-		outbounds := session.OutboundsFromContext(ctx)
-		target := outbounds[len(outbounds)-1].Target
-		if result, err := sniffFakeDNS(ctx, engine, target); err == nil {
-			return result, nil
-		}
-		if pool == nil || !pool.IsIPInIPPool(target.Address) {
-			return nil, common.ErrNoClue
-		}
-		for _, other := range others {
-			if other.metadataSniffer || payload != nil {
-				if result, err := other.protocolSniffer(ctx, payload); err == nil {
-					return DNSThenOthersSniffResult{domainName: result.Domain(), protocolOriginalName: result.Protocol()}, nil
-				}
-			}
-		}
-		return nil, common.ErrNoClue
-	}}
 }

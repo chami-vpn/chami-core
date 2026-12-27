@@ -45,8 +45,6 @@ func NewSniffer(fakeDNS dns.FakeDNSEngine) *Sniffer {
 		},
 	}
 	if fakeDNS != nil {
-		combined := newFakeDNSThenOthers(fakeDNS, ret.sniffer)
-		ret.sniffer = append([]protocolSnifferWithMetadata{combined}, ret.sniffer...)
 		ret.sniffer = append(ret.sniffer, newFakeDNSSniffer(fakeDNS))
 	}
 	return ret
