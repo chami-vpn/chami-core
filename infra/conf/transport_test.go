@@ -386,6 +386,7 @@ func (l *logLines) Handle(msg log.Message) {
 func TestXDriveHTTP1ALPNWarning(t *testing.T) {
 	var lines logLines
 	log.RegisterHandler(&lines)
+	t.Cleanup(func() { log.UnregisterHandler(&lines) })
 
 	for _, c := range []struct {
 		method, tlsSettings string
@@ -630,5 +631,36 @@ func TestXDriveXmux(t *testing.T) {
 	}
 	if _, err := config.Build(); err == nil {
 		t.Error("Build accepted maxConnections with maxConcurrency")
+	}
+}
+
+func TestXHTTPPostSizeAndCongestion(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, wantError string
+	}{
+		{"default", `{"network":"xhttp"}`, ""},
+		{"zero means default", `{"network":"xhttp","xhttpSettings":{"scMaxEachPostBytes":0}}`, ""},
+		{"positive range", `{"network":"xhttp","xhttpSettings":{"extra":{"scMaxEachPostBytes":"1-1024"}}}`, ""},
+		{"negative", `{"network":"xhttp","xhttpSettings":{"scMaxEachPostBytes":-1}}`, "scMaxEachPostBytes"},
+		{"zero lower bound", `{"network":"xhttp","xhttpSettings":{"extra":{"scMaxEachPostBytes":"0-1024"}}}`, "scMaxEachPostBytes"},
+		{"reversed range", `{"network":"splithttp","splithttpSettings":{"scMaxEachPostBytes":"1024-0"}}`, "scMaxEachPostBytes"},
+		{"brutal", `{"network":"xhttp","finalmask":{"quicParams":{"congestion":"brutal"}}}`, "brutal"},
+		{"bbr", `{"network":"xhttp","finalmask":{"quicParams":{"congestion":"bbr"}}}`, ""},
+		{"Hysteria retains brutal", `{"network":"hysteria","hysteriaSettings":{"version":2},"finalmask":{"quicParams":{"congestion":"brutal"}}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stream StreamConfig
+			if err := json.Unmarshal([]byte(tc.raw), &stream); err != nil {
+				t.Fatal(err)
+			}
+			_, err := stream.Build()
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantError, err)
+			}
+		})
 	}
 }

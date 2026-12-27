@@ -34,8 +34,22 @@ func (c *DNSOutboundRuleConfig) Build() (*dns.DNSRuleConfig, error) {
 	}
 
 	if c.QType != nil {
+		var seen [65536 / 64]uint64
 		for _, r := range c.QType.Range {
-			for qType := r.From; qType <= r.To; qType++ {
+			if r.From > r.To || r.To > 65535 {
+				return nil, errors.New("qType range out of bounds: ", r.From, "-", r.To)
+			}
+			for qType := uint64(r.From); qType <= uint64(r.To); qType++ {
+				if qType%64 == 0 && qType+63 <= uint64(r.To) && seen[qType/64] == ^uint64(0) {
+					qType += 63
+					continue
+				}
+				word := qType / 64
+				bit := uint64(1) << (qType % 64)
+				if seen[word]&bit != 0 {
+					continue
+				}
+				seen[word] |= bit
 				rule.QType = append(rule.QType, int32(qType))
 			}
 		}
@@ -106,6 +120,9 @@ func (c *DNSOutboundConfig) Build() (proto.Message, error) {
 	}
 
 	for _, r := range c.Rules {
+		if r == nil {
+			return nil, errors.New("nil DNS outbound rule")
+		}
 		rule, err := r.Build()
 		if err != nil {
 			return nil, err

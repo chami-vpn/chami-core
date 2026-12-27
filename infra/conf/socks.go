@@ -54,6 +54,9 @@ func (v *SocksServerConfig) Build() (proto.Message, error) {
 	if len(v.Users) > 0 {
 		config.Accounts = make(map[string]string, len(v.Users))
 		for _, account := range v.Users {
+			if account == nil {
+				return nil, errors.New("nil SOCKS user config")
+			}
 			config.Accounts[account.Username] = account.Password
 		}
 	}

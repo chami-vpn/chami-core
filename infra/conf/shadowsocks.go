@@ -2,6 +2,7 @@ package conf
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/xtls/xray-core/common/errors"
@@ -54,6 +55,9 @@ func (v *ShadowsocksServerConfig) Build() (proto.Message, error) {
 		v.Users = v.Clients
 	}
 
+	if slices.Contains(v.Users, nil) {
+		return nil, errors.New("nil Shadowsocks user config")
+	}
 	if _, err := shadowsocks_2022.GetCipherMethod(v.Cipher); err == nil {
 		return buildShadowsocks2022(v)
 	}

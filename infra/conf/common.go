@@ -267,6 +267,9 @@ func (list *PortList) UnmarshalJSON(data []byte) error {
 				if err != nil {
 					return errors.New("invalid port range: ", trimmed).Base(err)
 				}
+				if from > to {
+					return errors.New("invalid port range ", from, " -> ", to)
+				}
 				list.Range = append(list.Range, PortRange{From: uint32(from), To: uint32(to)})
 			} else {
 				port, err := parseIntPort([]byte(trimmed))
@@ -278,7 +281,11 @@ func (list *PortList) UnmarshalJSON(data []byte) error {
 		}
 	}
 	if number != 0 {
-		list.Range = append(list.Range, PortRange{From: number, To: number})
+		port, err := net.PortFromInt(number)
+		if err != nil {
+			return errors.New("invalid port: ", number).Base(err)
+		}
+		list.Range = append(list.Range, PortRange{From: uint32(port), To: uint32(port)})
 	}
 	return nil
 }
@@ -325,7 +332,7 @@ func (v *Int32Range) UnmarshalJSON(data []byte) error {
 	var rawint int32
 	if err := json.Unmarshal(data, &str); err == nil {
 		left, right, err := ParseRangeString(str)
-		if err == nil {
+		if err == nil && left >= math.MinInt32 && left <= math.MaxInt32 && right >= math.MinInt32 && right <= math.MaxInt32 {
 			v.Left, v.Right = int32(left), int32(right)
 			return nil
 		}

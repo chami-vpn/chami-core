@@ -218,7 +218,10 @@ func (c *REALITYConfig) Build() (proto.Message, error) {
 			return nil, errors.New(`invalid "spiderX": `, c.SpiderX)
 		}
 		config.SpiderY = make([]int64, 10)
-		u, _ := url.Parse(c.SpiderX)
+		u, err := url.Parse(c.SpiderX)
+		if err != nil {
+			return nil, errors.New(`invalid "spiderX": `, c.SpiderX).Base(err)
+		}
 		q := u.Query()
 		parse := func(param string, index int) {
 			if q.Get(param) != "" {
@@ -324,6 +327,9 @@ func (c *TLSConfig) Build() (proto.Message, error) {
 	config := new(tls.Config)
 	config.Certificate = make([]*tls.Certificate, len(c.Certs))
 	for idx, certConf := range c.Certs {
+		if certConf == nil {
+			return nil, errors.New("nil TLS certificate config")
+		}
 		cert, err := certConf.Build()
 		if err != nil {
 			return nil, err

@@ -21,10 +21,12 @@ func (c *HysteriaClientConfig) Build() (proto.Message, error) {
 		return nil, errors.New("version != 2")
 	}
 
-	config := &hysteria.ClientConfig{}
-	config.Server = &protocol.ServerEndpoint{
-		Address: c.Address.Build(),
-		Port:    uint32(c.Port),
+	config := &hysteria.ClientConfig{Server: &protocol.ServerEndpoint{Port: uint32(c.Port)}}
+	if c.Address.Address != nil {
+		config.Server.Address = c.Address.Build()
+	}
+	if err := config.ValidateServerAddress(); err != nil {
+		return nil, err
 	}
 
 	return config, nil
@@ -56,6 +58,9 @@ func (c *HysteriaServerConfig) Build() (proto.Message, error) {
 		config.Users = make([]*protocol.User, len(c.Users))
 		processUser := func(idx int) error {
 			user := c.Users[idx]
+			if user == nil {
+				return errors.New("nil Hysteria user config")
+			}
 			acc := &account.Account{
 				Auth: user.Auth,
 			}
