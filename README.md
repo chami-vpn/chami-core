@@ -16,24 +16,24 @@
 
 В XHTTP появились профили Firefox и Safari для HTTP/2. Правила маршрутизации теперь учитывают уровень пользователя (`userLevel`). В mKCP исправлен преждевременный тайм-аут при приёме данных.
 
-[Исходники форка](https://github.com/chami-vpn/chami-core/tree/229a2fe291ee87a0791841ac8d76fbb5e473e53f) · [Сравнение с 1.2.4](https://github.com/chami-vpn/chami-core/compare/v1.2.4...v26.12.22) · [Проверки релиза](https://github.com/chami-vpn/chami-core/actions/runs/52241124679)
+[Исходники форка](https://github.com/chami-vpn/chami-core/tree/229a2fe291ee87a0791841ac8d76fbb5e473e53f) · [Изменения](CHANGELOG.md) · [Проверки релиза](https://github.com/chami-vpn/chami-core/actions/runs/52241124679)
 
 ## Быстрый старт
 
 **Для сборки из исходников** используйте тег `v26.12.22` из репозитория `chami-vpn/chami-core`. [Перейти к сборке ↓](#сборка)
 
-**Для проекта на Go** используйте псевдоверсию коммита [`229a2fe2`](https://github.com/chami-vpn/chami-core/commit/229a2fe291ee87a0791841ac8d76fbb5e473e53f). Путь модуля не содержит `/v26`, поэтому Go не принимает тег `v26.12.22` в директиве `replace`. Если проект уже импортирует Xray-core, выполните команды в каталоге главного модуля.
+**Для проекта на Go** укажите коммит выпуска. Если проект уже импортирует Xray-core, выполните команды в каталоге главного модуля.
 
 ```sh
-go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.2.5-0.20261228050422-229a2fe291ee
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@229a2fe291ee
 go mod tidy
 go list -m github.com/xtls/xray-core
 ```
 
-В выводе должна появиться строка с `=> github.com/chami-vpn/chami-core v1.2.5-0.20261228050422-229a2fe291ee`. Путь импорта `github.com/xtls/xray-core` остаётся прежним.
+Go запишет в `go.mod` псевдоверсию. В выводе `go list` проверьте, что замена указывает на `github.com/chami-vpn/chami-core` и заканчивается на `-229a2fe291ee`. Путь импорта `github.com/xtls/xray-core` остаётся прежним.
 
 <details>
-<summary><strong>Переход с 1.2.4 · Go API и профили JSON</strong></summary>
+<summary><strong>Go API и профили JSON</strong></summary>
 
 При прямом вызове `Router.PickRoute` создайте контекст через `router.ContextFromSession`. После проверки ошибки читайте теги из полей `route.OutboundTag` и `route.RuleTag`. Изменения конструкторов DNS и gRPC перечислены в [истории версий](CHANGELOG.md#go-api).
 

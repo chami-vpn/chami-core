@@ -16,24 +16,24 @@
 
 This release adds Firefox and Safari HTTP/2 profiles for XHTTP and routing rules based on `userLevel`. It also fixes a premature mKCP timeout when data arrives during a timer tick.
 
-[Fork source](https://github.com/chami-vpn/chami-core/tree/229a2fe291ee87a0791841ac8d76fbb5e473e53f) · [Compare with 1.2.4](https://github.com/chami-vpn/chami-core/compare/v1.2.4...v26.12.22) · [Release checks](https://github.com/chami-vpn/chami-core/actions/runs/52241124679)
+[Fork source](https://github.com/chami-vpn/chami-core/tree/229a2fe291ee87a0791841ac8d76fbb5e473e53f) · [Release notes (RU)](CHANGELOG.md) · [Release checks](https://github.com/chami-vpn/chami-core/actions/runs/52241124679)
 
 ## Quick start
 
 **Building from source?** Use the `v26.12.22` tag in `chami-vpn/chami-core`. [Jump to the CLI build ↓](#build-the-cli)
 
-**Embedding in Go?** Use the pseudo-version for commit [`229a2fe2`](https://github.com/chami-vpn/chami-core/commit/229a2fe291ee87a0791841ac8d76fbb5e473e53f). The module path has no `/v26` suffix, so Go rejects the `v26.12.22` tag in a `replace` directive. If your project already imports Xray-core, run these commands in the main module directory.
+**Embedding in Go?** Pin the release commit. If your project already imports Xray-core, run these commands in the main module directory.
 
 ```sh
-go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.2.5-0.20261228050422-229a2fe291ee
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@229a2fe291ee
 go mod tidy
 go list -m github.com/xtls/xray-core
 ```
 
-Look for `=> github.com/chami-vpn/chami-core v1.2.5-0.20261228050422-229a2fe291ee` in the output. Keep the original `github.com/xtls/xray-core` import path.
+Go writes a pseudo-version to `go.mod`. Check that the replacement in the `go list` output points to `github.com/chami-vpn/chami-core` and ends in `-229a2fe291ee`. Keep the original `github.com/xtls/xray-core` import path.
 
 <details>
-<summary><strong>Upgrading from 1.2.4 · Go API and JSON profiles</strong></summary>
+<summary><strong>Go API and JSON profiles</strong></summary>
 
 If you call `Router.PickRoute` directly, use `router.ContextFromSession` to create the context. Check the returned error before reading `route.OutboundTag` and `route.RuleTag`. Use `dns.New` with an empty server list for system DNS. The gRPC constructors `NewHunkConn` and `NewMultiHunkConn` now return a connection without a separate cleanup function. [Go API changes (RU)](CHANGELOG.md#go-api)
 
