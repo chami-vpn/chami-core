@@ -12,27 +12,27 @@
 
 **ChaMi Core** is a cross-platform fork of [Xray-core](https://github.com/XTLS/Xray-core). Embed it in a Go application or build the standalone CLI. The fork stays close to upstream and includes fixes for per-destination UDP routing, DNS and connection recovery.
 
-## [ChaMi Core v26.12.22](https://github.com/chami-vpn/chami-core/releases/tag/v26.12.22) · 28 December 2026
+## [ChaMi Core v26.12.28](https://github.com/chami-vpn/chami-core/releases/tag/v26.12.28) · 28 December 2026
 
-- **XHTTP** supports Firefox and Safari profiles for HTTP/2.
-- **Routing** rules can match the user level with `userLevel`.
-- **mKCP** no longer times out prematurely when data arrives during a timeout check.
+- **VLESS Vision** releases pending UDP reads on cancellation or close, including after a UDP/443 rejection.
+- **Transparent proxying** retains the TLS server name and respects the original destination when traffic is redirected.
+- **Hysteria2 servers** close QUIC connections when an account is removed. **XDrive** cleans up empty directories when deleting S3 sessions.
 
-[Source code](https://github.com/chami-vpn/chami-core/tree/229a2fe291ee87a0791841ac8d76fbb5e473e53f) · [Release history (RU)](CHANGELOG.md) · [Release checks](https://github.com/chami-vpn/chami-core/actions/runs/52241124679)
+[Compare with v26.12.22](https://github.com/chami-vpn/chami-core/compare/v26.12.22...v26.12.28) · [Source code](https://github.com/chami-vpn/chami-core/tree/2e29d58f77ae1af03e0ec79947baaadd9ee14073) · [Release history (RU)](CHANGELOG.md) · [Release checks](https://github.com/chami-vpn/chami-core/actions/runs/52252466987)
 
 ## Quick start
 
-**Building from source?** Use the `v26.12.22` tag in `chami-vpn/chami-core`. [Jump to the CLI build ↓](#build-the-cli)
+**Building from source?** Use the `v26.12.28` tag in `chami-vpn/chami-core`. [Jump to the CLI build ↓](#build-the-cli)
 
 **Embedding in Go?** Pin the release commit. If your project already imports Xray-core, run these commands in the main module directory.
 
 ```sh
-go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@229a2fe291ee
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@2e29d58f77ae
 go mod tidy
 go list -m github.com/xtls/xray-core
 ```
 
-Go writes a pseudo-version to `go.mod`. Check that the replacement in the `go list` output points to `github.com/chami-vpn/chami-core` and ends in `-229a2fe291ee`. Keep the original `github.com/xtls/xray-core` import path.
+Go writes a pseudo-version to `go.mod`. Check that the replacement in the `go list` output points to `github.com/chami-vpn/chami-core` and ends in `-2e29d58f77ae`. Keep the original `github.com/xtls/xray-core` import path.
 
 <details>
 <summary><strong>Go API and JSON profiles</strong></summary>
@@ -67,17 +67,17 @@ Use separate outbounds for multiple servers. Standard Xray validation applies af
 
 ## Build the CLI
 
-Release `v26.12.22` requires Git and [Go 1.27.5](go.mod). Check out the release and verify its dependencies.
+Release `v26.12.28` requires Git and [Go 1.27.5](go.mod). Check out the release and verify its dependencies.
 
 ```sh
-git clone --branch v26.12.22 --depth 1 https://github.com/chami-vpn/chami-core.git
+git clone --branch v26.12.28 --depth 1 https://github.com/chami-vpn/chami-core.git
 cd chami-core
 git rev-parse --short=8 HEAD
 go mod download
 go mod verify
 ```
 
-The fork and XTLS use the same tag name. Check that `git rev-parse` printed `229a2fe2`. This release builds on upstream commit [`567dbc26`](https://github.com/XTLS/Xray-core/commit/567dbc26c253677025992068fdbb42521bb3b0c9).
+Check that `git rev-parse` printed `2e29d58f`. This release includes upstream Xray-core changes through [`cfae0322`](https://github.com/XTLS/Xray-core/commit/cfae0322b45a1b31e774499cd3acfdd1a45d5978).
 
 **Linux and macOS**
 
@@ -94,7 +94,7 @@ go build -mod=readonly -trimpath -buildvcs=false -ldflags="-buildid=" -o .\chami
 .\chami-core.exe version
 ```
 
-The first line of output starts with `Xray 26.12.22`.
+The `version` command reports the upstream version, `Xray 26.12.22`. Identify this ChaMi Core release by its tag `v26.12.28` and commit `2e29d58f`.
 
 <details>
 <summary><strong>Validate a configuration without starting a server</strong></summary>
@@ -112,7 +112,7 @@ Expect `Configuration OK.`. To check your own file, run `./chami-core run -test 
 
 ## Platforms and tests
 
-[Release checks](https://github.com/chami-vpn/chami-core/actions/runs/52241124679) cover eight CLI builds and a separate race test job. The [CI workflow](.github/workflows/core-ci.yml) lists the packages covered by `go vet` and `go test -race`.
+[Release checks](https://github.com/chami-vpn/chami-core/actions/runs/52252466987) cover eight CLI builds and a separate race test job. The [CI workflow](.github/workflows/core-ci.yml) lists the packages covered by `go vet` and `go test -race`.
 
 | Platform | CLI builds | Additional checks |
 | --- | --- | --- |
@@ -124,7 +124,7 @@ Expect `Configuration OK.`. To check your own file, run `./chami-core run -test 
 
 The core handles traffic the OS sends to it. A `direct` rule intentionally bypasses the proxy. On Android, some requests can still go directly to the network after the OS reports a VPN connection and before traffic enters the tunnel. TCP and UDP requests in flight during a server switch may need a retry.
 
-[CI runs](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Local tests (RU)](CONTRIBUTING.md#проверка) · [Release notes](https://github.com/chami-vpn/chami-core/releases/tag/v26.12.22)
+[CI runs](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Local tests (RU)](CONTRIBUTING.md#проверка) · [Release notes](https://github.com/chami-vpn/chami-core/releases/tag/v26.12.28)
 
 ## Contributing
 
