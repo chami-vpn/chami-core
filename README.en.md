@@ -12,11 +12,13 @@
 
 **ChaMi Core** is a cross-platform fork of [Xray-core](https://github.com/XTLS/Xray-core). Embed it in a Go application or build the standalone CLI. The fork stays close to upstream and includes fixes for per-destination UDP routing, DNS and connection recovery.
 
-## [Xray-core v26.12.22](https://github.com/chami-vpn/chami-core/releases/tag/v26.12.22) · 28 December 2026
+## [ChaMi Core v26.12.22](https://github.com/chami-vpn/chami-core/releases/tag/v26.12.22) · 28 December 2026
 
-This release adds Firefox and Safari HTTP/2 profiles for XHTTP and routing rules based on `userLevel`. It also fixes a premature mKCP timeout when data arrives during a timer tick.
+- **XHTTP** supports Firefox and Safari profiles for HTTP/2.
+- **Routing** rules can match the user level with `userLevel`.
+- **mKCP** no longer times out prematurely when data arrives during a timeout check.
 
-[Fork source](https://github.com/chami-vpn/chami-core/tree/229a2fe291ee87a0791841ac8d76fbb5e473e53f) · [Release notes (RU)](CHANGELOG.md) · [Release checks](https://github.com/chami-vpn/chami-core/actions/runs/52241124679)
+[Source code](https://github.com/chami-vpn/chami-core/tree/229a2fe291ee87a0791841ac8d76fbb5e473e53f) · [Release history (RU)](CHANGELOG.md) · [Release checks](https://github.com/chami-vpn/chami-core/actions/runs/52241124679)
 
 ## Quick start
 

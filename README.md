@@ -12,11 +12,13 @@
 
 **ChaMi Core** — кроссплатформенный форк [Xray-core](https://github.com/XTLS/Xray-core). Его можно встроить в приложение на Go или собрать как консольную программу. Основные изменения касаются раздельной маршрутизации UDP, кэширования DNS и восстановления соединений после обрыва.
 
-## [Xray-core v26.12.22](https://github.com/chami-vpn/chami-core/releases/tag/v26.12.22) · 28 декабря 2026
+## [ChaMi Core v26.12.22](https://github.com/chami-vpn/chami-core/releases/tag/v26.12.22) · 28 декабря 2026
 
-В XHTTP появились профили Firefox и Safari для HTTP/2. Правила маршрутизации теперь учитывают уровень пользователя (`userLevel`). В mKCP исправлен преждевременный тайм-аут при приёме данных.
+- **XHTTP** поддерживает профили Firefox и Safari для HTTP/2.
+- **Маршрутизация** учитывает уровень пользователя в правилах с `userLevel`.
+- **mKCP** больше не прерывает соединение раньше срока, если данные поступают во время проверки тайм-аута.
 
-[Исходники форка](https://github.com/chami-vpn/chami-core/tree/229a2fe291ee87a0791841ac8d76fbb5e473e53f) · [Изменения](CHANGELOG.md) · [Проверки релиза](https://github.com/chami-vpn/chami-core/actions/runs/52241124679)
+[Исходный код](https://github.com/chami-vpn/chami-core/tree/229a2fe291ee87a0791841ac8d76fbb5e473e53f) · [История версий](CHANGELOG.md) · [Проверки выпуска](https://github.com/chami-vpn/chami-core/actions/runs/52241124679)
 
 ## Быстрый старт
 
