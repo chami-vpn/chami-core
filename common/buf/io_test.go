@@ -6,8 +6,10 @@ import (
 	"io"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/xtls/xray-core/common"
 	. "github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/testing/servers/tcp"
@@ -124,5 +126,41 @@ func TestTimeoutWrapperReaderInterruptUnblocksNonInterruptibleInner(t *testing.T
 	}
 	if _, err := r.ReadMultiBufferTimeout(2 * time.Second); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("ReadMultiBufferTimeout = %v, want io.ErrClosedPipe", err)
+	}
+}
+
+func TestWrappedReaderStopsPendingRead(t *testing.T) {
+	for name, stop := range map[string]func(any) error{"interrupt": common.Interrupt, "close": common.Close} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pr, pw := io.Pipe()
+				defer pw.Close()
+				// The inner reader, like a TUN UDP connection, only supports Close.
+				inner := struct {
+					Reader
+					io.Closer
+				}{NewReader(pr), pr}
+				r := &EndpointOverrideReader{Reader: &TimeoutWrapperReader{Reader: inner}}
+				done := make(chan error, 1)
+				go func() {
+					mb, err := r.ReadMultiBuffer()
+					ReleaseMulti(mb)
+					done <- err
+				}()
+				synctest.Wait()
+				if err := stop(r); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				select {
+				case err := <-done:
+					if !errors.Is(err, io.ErrClosedPipe) {
+						t.Fatalf("read returned %v, want io.ErrClosedPipe", err)
+					}
+				default:
+					t.Fatal("inner read is still blocked")
+				}
+			})
+		})
 	}
 }

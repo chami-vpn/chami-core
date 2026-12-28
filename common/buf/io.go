@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/stats"
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
@@ -54,9 +55,12 @@ func (r *TimeoutWrapperReader) Interrupt() {
 	}
 	r.mu.Unlock()
 	ReleaseMulti(mb)
-	if ir, ok := r.Reader.(interface{ Interrupt() }); ok {
-		ir.Interrupt()
-	}
+	common.Interrupt(r.Reader)
+}
+
+// Close implements io.Closer.
+func (r *TimeoutWrapperReader) Close() error {
+	return common.Close(r.Reader)
 }
 
 func (r *TimeoutWrapperReader) takeCompleted() (MultiBuffer, error) {
