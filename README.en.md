@@ -10,30 +10,34 @@
   <a href="README.md">Русский</a> · <strong>English</strong> &nbsp; | &nbsp; <a href="#quick-start">Quick&nbsp;start</a> · <a href="#build-the-cli">Build&nbsp;the&nbsp;CLI</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="SECURITY.md">Security</a>
 </p>
 
-**ChaMi Core** is a cross-platform Go networking engine forked from [Xray-core](https://github.com/XTLS/Xray-core). Embed it in an application or build the standalone CLI. The fork focuses on per-destination UDP routing, DNS caching and connection recovery.
+**ChaMi Core** is a cross-platform fork of [Xray-core](https://github.com/XTLS/Xray-core). Embed it in a Go application or build the standalone CLI. The fork stays close to upstream and includes fixes for per-destination UDP routing, DNS and connection recovery.
 
-[**Release 1.2.4**](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.4) includes source code based on [Xray-core `v26.12.22`](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) ([`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349)). [Compare with 1.2.3 →](https://github.com/chami-vpn/chami-core/compare/v1.2.3...v1.2.4)
+## [Xray-core v26.12.22](https://github.com/chami-vpn/chami-core/releases/tag/v26.12.22) · 28 December 2026
 
-Release 1.2.4 improves profile validation, TUN UDP routing and connection recovery. The [changelog](CHANGELOG.md) covers the release and subsequent development.
+This release adds Firefox and Safari HTTP/2 profiles for XHTTP and routing rules based on `userLevel`. It also fixes a premature mKCP timeout when data arrives during a timer tick.
 
-The development branch tracks [Xray-core `567dbc26`](https://github.com/XTLS/Xray-core/commit/567dbc26c253677025992068fdbb42521bb3b0c9). [Changes since 1.2.4](CHANGELOG.md#в-разработке) include Firefox and Safari profiles for XHTTP over HTTP/2 and routing by user level.
+[Fork source](https://github.com/chami-vpn/chami-core/tree/229a2fe291ee87a0791841ac8d76fbb5e473e53f) · [Compare with 1.2.4](https://github.com/chami-vpn/chami-core/compare/v1.2.4...v26.12.22) · [Release checks](https://github.com/chami-vpn/chami-core/actions/runs/52241124679)
 
 ## Quick start
 
-If your Go project already imports Xray-core, run these commands in the main module directory.
+**Building from source?** Use the `v26.12.22` tag in `chami-vpn/chami-core`. [Jump to the CLI build ↓](#build-the-cli)
+
+**Embedding in Go?** Use the pseudo-version for commit [`229a2fe2`](https://github.com/chami-vpn/chami-core/commit/229a2fe291ee87a0791841ac8d76fbb5e473e53f). The module path has no `/v26` suffix, so Go rejects the `v26.12.22` tag in a `replace` directive. If your project already imports Xray-core, run these commands in the main module directory.
 
 ```sh
-go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.2.4
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@v1.2.5-0.20261228050422-229a2fe291ee
 go mod tidy
 go list -m github.com/xtls/xray-core
 ```
 
-Look for `=> github.com/chami-vpn/chami-core v1.2.4` in the output. Keep the original `github.com/xtls/xray-core` import path.
+Look for `=> github.com/chami-vpn/chami-core v1.2.5-0.20261228050422-229a2fe291ee` in the output. Keep the original `github.com/xtls/xray-core` import path.
 
 <details>
-<summary><strong>Upgrading from 1.1.1 · Go API and JSON profiles</strong></summary>
+<summary><strong>Upgrading from 1.2.4 · Go API and JSON profiles</strong></summary>
 
-JSON profiles stay fully compatible with 1.1.1: `network` continues to accept `tcp`/`raw` and `splithttp`/`xhttp`, and XHTTP/2 now supports `h2Params`. In Go APIs, XHTTP/2, DoH and REALITY moved to the internal `common/http2` package, `reality.UConn.SuppressCloseNotify` and `tls.UConn.SuppressCloseNotify` were removed because `CloseNotify` suppression is always active, and `tls.GeneraticUClient` was replaced by `tls.ChromeClient`. See the [integration notes (RU)](CHANGELOG.md).
+If you call `Router.PickRoute` directly, use `router.ContextFromSession` to create the context. Check the returned error before reading `route.OutboundTag` and `route.RuleTag`. Use `dns.New` with an empty server list for system DNS. The gRPC constructors `NewHunkConn` and `NewMultiHunkConn` now return a connection without a separate cleanup function. [Go API changes (RU)](CHANGELOG.md#go-api)
+
+JSON profiles accept `tcp` and `raw` as well as `splithttp` and `xhttp` in the `network` field. XHTTP over HTTP/2 supports `h2Params`.
 
 The core accepts flat Xray settings and [nested configurations](infra/conf/nested_outbound_test.go) for a single server.
 
@@ -61,14 +65,17 @@ Use separate outbounds for multiple servers. Standard Xray validation applies af
 
 ## Build the CLI
 
-Release 1.2.4 requires Git and [Go 1.27.5](go.mod). Check out the release and verify its dependencies.
+Release `v26.12.22` requires Git and [Go 1.27.5](go.mod). Check out the release and verify its dependencies.
 
 ```sh
-git clone --branch v1.2.4 --depth 1 https://github.com/chami-vpn/chami-core.git
+git clone --branch v26.12.22 --depth 1 https://github.com/chami-vpn/chami-core.git
 cd chami-core
+git rev-parse --short=8 HEAD
 go mod download
 go mod verify
 ```
+
+The fork and XTLS use the same tag name. Check that `git rev-parse` printed `229a2fe2`. This release builds on upstream commit [`567dbc26`](https://github.com/XTLS/Xray-core/commit/567dbc26c253677025992068fdbb42521bb3b0c9).
 
 **Linux and macOS**
 
@@ -85,7 +92,7 @@ go build -mod=readonly -trimpath -buildvcs=false -ldflags="-buildid=" -o .\chami
 .\chami-core.exe version
 ```
 
-The `version` command prints the upstream Xray version. In a clean release checkout, run `git describe --tags --exact-match` to identify the ChaMi Core tag.
+The first line of output starts with `Xray 26.12.22`.
 
 <details>
 <summary><strong>Validate a configuration without starting a server</strong></summary>
@@ -103,17 +110,19 @@ Expect `Configuration OK.`. To check your own file, run `./chami-core run -test 
 
 ## Platforms and tests
 
-| Platform | Coverage for 1.2.4 |
-| --- | --- |
-| Linux | x86-64 and ARM64 builds. [CI](.github/workflows/core-ci.yml) runs `go vet` on selected packages and race tests including HTTP, gRPC, VLESS Vision and Shadowsocks UDP. |
-| macOS | Cross-compilation for x86-64 and ARM64 and cross-OS `go vet` in CI; local `-race` test runs on macOS ARM64 |
-| Windows | Cross-compilation for x86-64 and ARM64 and cross-OS `go vet` in CI |
-| FreeBSD | Cross-compilation for x86-64 and cross-OS `go vet` in CI |
-| Android | Cross-compilation for `android/arm64` (`-checklinkname=0`) and cross-OS `go vet` in CI; local `libv2ray` race tests and 4-ABI `libv2ray.aar` build |
+[Release checks](https://github.com/chami-vpn/chami-core/actions/runs/52241124679) cover eight CLI builds and a separate race test job. The [CI workflow](.github/workflows/core-ci.yml) lists the packages covered by `go vet` and `go test -race`.
+
+| Platform | CLI builds | Additional checks |
+| --- | --- | --- |
+| Linux | x86-64, ARM64 | Race tests including HTTP, gRPC, VLESS Vision and Shadowsocks UDP |
+| macOS | x86-64, ARM64 | `go vet` for ARM64 and local race tests on ARM64 |
+| Windows | x86-64, ARM64 | `go vet` for x86-64 |
+| FreeBSD | x86-64 | `go vet` for x86-64 |
+| Android | ARM64 | `go vet` for ARM64 and connection tests on a physical phone, a phone emulator and a TV emulator |
 
 The core handles traffic the OS sends to it. A `direct` rule intentionally bypasses the proxy. On Android, some requests can still go directly to the network after the OS reports a VPN connection and before traffic enters the tunnel. TCP and UDP requests in flight during a server switch may need a retry.
 
-[CI runs](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Local tests (RU)](CONTRIBUTING.md#проверка) · [Release notes](https://github.com/chami-vpn/chami-core/releases/tag/v1.2.4)
+[CI runs](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Local tests (RU)](CONTRIBUTING.md#проверка) · [Release notes](https://github.com/chami-vpn/chami-core/releases/tag/v26.12.22)
 
 ## Contributing
 
