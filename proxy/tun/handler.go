@@ -124,7 +124,7 @@ func (t *Handler) Start() error {
 			unregisterController()
 			unregisterController = nil
 		}
-		clearUpdater(ifaceUpdater)
+		activeUpdater.CompareAndSwap(ifaceUpdater, nil)
 	}
 
 	if t.config.AutoOutboundsInterface != "" {
@@ -137,7 +137,7 @@ func (t *Handler) Start() error {
 			t.config.AutoOutboundsInterface = ""
 		}
 		ifaceUpdater = &InterfaceUpdater{tunIndex: tunIndex, fixedName: t.config.AutoOutboundsInterface}
-		setUpdater(ifaceUpdater)
+		activeUpdater.Store(ifaceUpdater)
 		ifaceUpdater.Update()
 		unregisterController, _ = internet.RegisterDialerControllerWithCleanup(func(network, address string, c syscall.RawConn) error {
 			iface := ifaceUpdater.Get()
@@ -315,7 +315,7 @@ func (t *Handler) Close() error {
 	if unregister != nil {
 		unregister()
 	}
-	clearUpdater(u)
+	activeUpdater.CompareAndSwap(u, nil)
 	return err
 }
 

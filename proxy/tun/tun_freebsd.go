@@ -200,7 +200,7 @@ func (t *FreeBSDTun) monitorRouteChanges() {
 			}
 			return
 		}
-		if u := currentUpdater(); u != nil {
+		if u := activeUpdater.Load(); u != nil {
 			u.Update()
 		}
 		if err := t.syncEscapeFib(); err != nil {
@@ -947,7 +947,7 @@ func checkEscapeFib() error {
 func (t *FreeBSDTun) syncEscapeFib() error {
 	var onlyIndex int
 	if t.options.AutoOutboundsInterface != "" {
-		if u := currentUpdater(); u != nil {
+		if u := activeUpdater.Load(); u != nil {
 			if iface := u.Get(); iface != nil {
 				onlyIndex = iface.Index
 			}

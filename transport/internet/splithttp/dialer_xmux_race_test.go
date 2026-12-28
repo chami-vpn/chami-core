@@ -40,41 +40,42 @@ func TestDialerGetHTTPClientRetainsRunningBeforeRetire(t *testing.T) {
 		ProtocolName:     "splithttp",
 		ProtocolSettings: cfg,
 	}
-	d := &dialer{
-		ctx:      t.Context(),
-		cancel:   func() {},
-		settings: settings,
-		xmux:     make(map[dialerConf]*XmuxManager),
-	}
+	d := testDialer(t, settings)
 	dest := net.TCPDestination(net.LocalHostIP, 443)
 	key := dialerConf{dest, settings}
 	d.xmux[key] = NewXmuxManager(cfg.Xmux, func() XmuxConn {
 		return &stubXmuxDialerClient{}
 	})
 
-	_, xc1, err := d.getHTTPClientOpt(t.Context(), dest, settings, true, false)
-	if err != nil {
-		t.Fatalf("first getHTTPClientOpt failed: %v", err)
-	}
-	if xc1.Running.Load() != 1 {
-		t.Fatalf("xc1.Running = %d, want 1", xc1.Running.Load())
-	}
+	for _, packet := range []bool{false, true} {
+		get := func() *XmuxClient {
+			t.Helper()
+			_, client, err := d.getHTTPClient(t.Context(), dest, settings, packet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return client
+		}
+		first := get()
+		release := (*XmuxClient).DoneRunning
+		wantRunning, wantInflight := int32(1), int32(0)
+		if packet {
+			release = (*XmuxClient).doneInflight
+			wantRunning, wantInflight = 0, 1
+		}
+		if first.Running.Load() != wantRunning || first.inflight.Load() != wantInflight {
+			t.Fatalf("wrong reference counts for packet=%t", packet)
+		}
 
-	// Second call retires xc1 (leftUsage == 0); xc1 must stay open while Running == 1.
-	_, xc2, err := d.getHTTPClientOpt(t.Context(), dest, settings, true, false)
-	if err != nil {
-		t.Fatalf("second getHTTPClientOpt failed: %v", err)
+		// Exhausting the reuse budget must not close a client still in use.
+		next := get()
+		if !first.NotUsed.Load() || first.XmuxConn.IsClosed() {
+			t.Fatalf("client retired incorrectly for packet=%t", packet)
+		}
+		release(first)
+		if !first.XmuxConn.IsClosed() || next.XmuxConn.IsClosed() {
+			t.Fatalf("incorrect cleanup after release for packet=%t", packet)
+		}
+		release(next)
 	}
-	if !xc1.NotUsed.Load() {
-		t.Fatal("expected xc1 to be marked NotUsed after second getHTTPClientOpt")
-	}
-	if xc1.XmuxConn.IsClosed() {
-		t.Fatal("retired xc1 closed prematurely while caller still held Running")
-	}
-
-	xc1.DoneRunning()
-	if !xc1.XmuxConn.IsClosed() {
-		t.Fatal("expected retired xc1 to close once DoneRunning released last reference")
-	}
-	xc2.DoneRunning()
 }

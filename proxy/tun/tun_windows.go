@@ -355,7 +355,7 @@ startOver:
 		}
 		// With updater, the dialer controllers bind Xray's own sockets to the
 		// physical interface.
-		if block.systemDNS() && currentUpdater() != nil {
+		if block.systemDNS() && activeUpdater.Load() != nil {
 			t.resolver = resolveOnOwn()
 		}
 	}
@@ -365,7 +365,7 @@ startOver:
 		}
 	}
 
-	if currentUpdater() != nil {
+	if activeUpdater.Load() != nil {
 		// Xray's own connections have to stay out of the IP versions routed
 		// to the TUN, which needs Windows to honor the binding to updater's
 		// interface.
@@ -379,7 +379,7 @@ startOver:
 		// Only a registered callback goes into the fields: a nil pointer in
 		// them would not compare equal to nil in Close.
 		cbr, err := winipcfg.RegisterRouteChangeCallback(func(notificationType winipcfg.MibNotificationType, route *winipcfg.MibIPforwardRow2) {
-			if u := currentUpdater(); u != nil {
+			if u := activeUpdater.Load(); u != nil {
 				u.Update()
 			}
 			t.guard.check()
@@ -389,7 +389,7 @@ startOver:
 		}
 		t.cbr = cbr
 		cbi, err := winipcfg.RegisterInterfaceChangeCallback(func(notificationType winipcfg.MibNotificationType, iface *winipcfg.MibIPInterfaceRow) {
-			if u := currentUpdater(); u != nil {
+			if u := activeUpdater.Load(); u != nil {
 				u.Update()
 			}
 			t.guard.check()
@@ -783,7 +783,7 @@ func (g *outboundGuard) check() {
 	}
 	var luid winipcfg.LUID
 	var name string
-	if u := currentUpdater(); u != nil {
+	if u := activeUpdater.Load(); u != nil {
 		if iface := u.Get(); iface != nil {
 			luid, _ = winipcfg.LUIDFromIndex(uint32(iface.Index))
 			name = iface.Name

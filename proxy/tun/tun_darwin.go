@@ -212,7 +212,7 @@ func (t *DarwinTun) Start() error {
 		return err
 	}
 
-	if currentUpdater() != nil {
+	if activeUpdater.Load() != nil {
 		fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, 0)
 		if err != nil {
 			_ = t.unsetSystemRoutes()
@@ -246,7 +246,7 @@ func (t *DarwinTun) monitorRouteChanges() {
 			}
 			return
 		}
-		if u := currentUpdater(); u != nil {
+		if u := activeUpdater.Load(); u != nil {
 			u.Update()
 		}
 	}

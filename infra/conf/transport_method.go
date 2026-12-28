@@ -432,11 +432,11 @@ func (c *SplitHTTPConfig) Build() (proto.Message, error) {
 				return nil, errors.New("sessionIDTable must contain only ASCII characters")
 			}
 		}
-		if len(c.SessionIDTable) < 2 {
-			return nil, errors.New("sessionIDTable or sessionIDLength is too small")
-		}
-		// 2.1B possibilities should be enough
-		if !hasEnoughSessionIDRoom(len(c.SessionIDTable), c.SessionIDLength.From, c.SessionIDLength.To, big.NewInt(2<<30)) {
+		// With at least two symbols, length 31 alone already gives 2^31 choices.
+		const minSessionIDBits = 31
+		size := len(c.SessionIDTable)
+		if size < 2 || (c.SessionIDLength.To < minSessionIDBits &&
+			roomSize(size, c.SessionIDLength.From, c.SessionIDLength.To).Cmp(big.NewInt(1<<minSessionIDBits)) < 0) {
 			return nil, errors.New("sessionIDTable or sessionIDLength is too small")
 		}
 	}
@@ -536,21 +536,15 @@ func (c *SplitHTTPConfig) Build() (proto.Message, error) {
 	return config, nil
 }
 
-func hasEnoughSessionIDRoom(tableSize int, minLen, maxLen int32, target *big.Int) bool {
-	if tableSize < 2 || minLen <= 0 || maxLen < minLen {
-		return false
-	}
+func roomSize(tableSize int, min, max int32) *big.Int {
 	base := big.NewInt(int64(tableSize))
 	sum := new(big.Int)
 	term := new(big.Int)
-	for k := int64(minLen); k <= int64(maxLen); k++ {
-		term.Exp(base, big.NewInt(k), nil)
+	for k := min; k <= max; k++ {
+		term.Exp(base, big.NewInt(int64(k)), nil)
 		sum.Add(sum, term)
-		if sum.Cmp(target) >= 0 {
-			return true
-		}
 	}
-	return false
+	return sum
 }
 
 type KCPConfig struct {

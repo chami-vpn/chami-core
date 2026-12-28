@@ -21,20 +21,6 @@ type InterfaceUpdater struct {
 
 var activeUpdater atomic.Pointer[InterfaceUpdater]
 
-func currentUpdater() *InterfaceUpdater {
-	return activeUpdater.Load()
-}
-
-func setUpdater(u *InterfaceUpdater) {
-	activeUpdater.Store(u)
-}
-
-func clearUpdater(u *InterfaceUpdater) {
-	if u != nil {
-		activeUpdater.CompareAndSwap(u, nil)
-	}
-}
-
 func (u *InterfaceUpdater) Get() *net.Interface {
 	u.Lock()
 	defer u.Unlock()
@@ -49,25 +35,12 @@ func (u *InterfaceUpdater) Update() {
 	got, err := findOutboundInterface(u.tunIndex, u.fixedName)
 	if err != nil {
 		errors.LogInfoInner(context.Background(), err, "[tun] failed to update interface")
-		if u.iface != nil {
-			internet.BumpDialerInterfaceGeneration()
-			u.iface = nil
-			internet.BumpDialerInterfaceGeneration()
-		}
-		return
-	}
-
-	if got == nil {
+		got = nil
+	} else if got == nil {
 		errors.LogInfo(context.Background(), "[tun] failed to update interface > got == nil")
-		if u.iface != nil {
-			internet.BumpDialerInterfaceGeneration()
-			u.iface = nil
-			internet.BumpDialerInterfaceGeneration()
-		}
-		return
 	}
 
-	if u.iface != nil && u.iface.Index == got.Index && u.iface.Name == got.Name {
+	if u.iface == got || (u.iface != nil && got != nil && u.iface.Index == got.Index && u.iface.Name == got.Name) {
 		return
 	}
 
@@ -76,7 +49,9 @@ func (u *InterfaceUpdater) Update() {
 	internet.BumpDialerInterfaceGeneration()
 	u.iface = got
 	internet.BumpDialerInterfaceGeneration()
-	errors.LogInfo(context.Background(), "[tun] update interface ", got.Name, " ", got.Index)
+	if got != nil {
+		errors.LogInfo(context.Background(), "[tun] update interface ", got.Name, " ", got.Index)
+	}
 }
 
 // ParseGUID parses a canonical textual GUID, as in

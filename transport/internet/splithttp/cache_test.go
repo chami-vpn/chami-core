@@ -57,7 +57,7 @@ func TestDialerCacheLifetime(t *testing.T) {
 	if err := retiring.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := retiring.getHTTPClient(ctx, dest, retiring.settings); err == nil {
+	if _, _, err := retiring.getHTTPClient(ctx, dest, retiring.settings, false); err == nil {
 		t.Fatalf("late pool lookup: %v", err)
 	}
 	if _, err := retiring.Dial(ctx, dest); err == nil {

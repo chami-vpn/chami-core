@@ -63,3 +63,28 @@ func TestUDPWriterImpossibleFragmentSize(t *testing.T) {
 		}
 	}
 }
+
+func TestUDPReaderFirstBufferOwnership(t *testing.T) {
+	r := new(UDPReader)
+	b := buf.New()
+	b.WriteString("discard")
+	r.firstBuf.Store(b)
+	r.Interrupt()
+	r.Interrupt()
+	if !b.IsEmpty() {
+		t.Fatal("unread first datagram was not released")
+	}
+
+	b = buf.New()
+	b.WriteString("deliver")
+	r.firstBuf.Store(b)
+	mb, err := r.ReadMultiBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buf.ReleaseMulti(mb)
+	r.Interrupt()
+	if len(mb) != 1 || string(mb[0].Bytes()) != "deliver" {
+		t.Fatal("interrupt released a datagram already handed to the caller")
+	}
+}

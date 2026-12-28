@@ -33,10 +33,11 @@ func TestHTTP2ShutdownWithPendingResponse(t *testing.T) {
 	defer cache.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	client, _, err := cache.getHTTPClient(ctx, net.TCPDestination(net.IPAddress(addr.IP), net.Port(addr.Port)), settings)
+	client, xmux, err := cache.getHTTPClient(ctx, net.TCPDestination(net.IPAddress(addr.IP), net.Port(addr.Port)), settings, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer xmux.DoneRunning()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
 	if err != nil {
 		t.Fatal(err)

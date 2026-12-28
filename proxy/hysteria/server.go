@@ -116,7 +116,7 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 		b.UDP = addr
 
 		reader.firstBuf.Store(b)
-		defer reader.releaseFirstBuf()
+		defer reader.Interrupt()
 
 		writer := &UDPWriter{
 			writer: conn,

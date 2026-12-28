@@ -27,6 +27,9 @@ type WireGuardPeerConfig struct {
 }
 
 func (c *WireGuardPeerConfig) Build() (*wireguard.PeerConfig, error) {
+	if c == nil {
+		return nil, errors.New("nil WireGuard peer config")
+	}
 	var err error
 	config := new(wireguard.PeerConfig)
 
@@ -88,9 +91,6 @@ func (c *WireGuardConfig) Build() (proto.Message, error) {
 	if c.IsClient {
 		config.Peers = make([]*wireguard.PeerConfig, len(c.Peers))
 		for i, p := range c.Peers {
-			if p == nil {
-				return nil, errors.New("nil WireGuard peer config")
-			}
 			msg, err := p.Build()
 			if err != nil {
 				return nil, err
@@ -101,9 +101,6 @@ func (c *WireGuardConfig) Build() (proto.Message, error) {
 		config.Users = make([]*protocol.User, len(c.Peers))
 		processUser := func(idx int) error {
 			p := c.Peers[idx]
-			if p == nil {
-				return errors.New("nil WireGuard peer config")
-			}
 			m, err := p.Build()
 			if err != nil {
 				return err

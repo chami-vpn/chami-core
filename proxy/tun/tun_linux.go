@@ -364,7 +364,7 @@ func (t *LinuxTun) Start() error {
 		return err
 	}
 
-	if currentUpdater() != nil {
+	if activeUpdater.Load() != nil {
 		t.routeMonitorStop = make(chan struct{})
 		go t.monitorRouteChanges()
 	}
@@ -492,14 +492,14 @@ func (t *LinuxTun) monitorRouteChanges() {
 			if !ok {
 				return
 			}
-			if u := currentUpdater(); u != nil {
+			if u := activeUpdater.Load(); u != nil {
 				u.Update()
 			}
 		case _, ok := <-linkCh:
 			if !ok {
 				return
 			}
-			if u := currentUpdater(); u != nil {
+			if u := activeUpdater.Load(); u != nil {
 				u.Update()
 			}
 		case <-t.routeMonitorStop:

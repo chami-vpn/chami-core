@@ -636,20 +636,6 @@ func (c *Config) build(applyEnv bool) (built *configpb.Config, err error) {
 			ok  bool
 		}
 		prevEnv := make(map[string]savedEnv, len(c.Env))
-		for key, value := range c.Env {
-			oldVal, ok := os.LookupEnv(key)
-			prevEnv[key] = savedEnv{val: oldVal, ok: ok}
-			if err := os.Setenv(key, value); err != nil {
-				for k, prev := range prevEnv {
-					if prev.ok {
-						_ = os.Setenv(k, prev.val)
-					} else {
-						_ = os.Unsetenv(k)
-					}
-				}
-				return nil, errors.New("failed to apply environment configuration").Base(err)
-			}
-		}
 		defer func() {
 			if err != nil {
 				for k, prev := range prevEnv {
@@ -661,6 +647,13 @@ func (c *Config) build(applyEnv bool) (built *configpb.Config, err error) {
 				}
 			}
 		}()
+		for key, value := range c.Env {
+			oldVal, ok := os.LookupEnv(key)
+			prevEnv[key] = savedEnv{val: oldVal, ok: ok}
+			if err := os.Setenv(key, value); err != nil {
+				return nil, errors.New("failed to apply environment configuration").Base(err)
+			}
+		}
 	}
 
 	if err := PostProcessConfigureFile(c); err != nil {

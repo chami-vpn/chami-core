@@ -40,16 +40,6 @@ type TimeoutWrapperReader struct {
 	interrupted bool
 }
 
-func (r *TimeoutWrapperReader) interruptChanLocked() <-chan struct{} {
-	if r.interruptCh == nil {
-		r.interruptCh = make(chan struct{})
-		if r.interrupted {
-			close(r.interruptCh)
-		}
-	}
-	return r.interruptCh
-}
-
 func (r *TimeoutWrapperReader) Interrupt() {
 	r.mu.Lock()
 	already := r.interrupted
@@ -101,7 +91,7 @@ func (r *TimeoutWrapperReader) ReadMultiBuffer() (MultiBuffer, error) {
 		}
 		return mb, err
 	}
-	intCh := r.interruptChanLocked()
+	intCh := r.interruptCh
 	r.mu.Unlock()
 	select {
 	case <-done:
@@ -134,6 +124,10 @@ func (r *TimeoutWrapperReader) ReadMultiBufferTimeout(duration time.Duration) (M
 	if done == nil {
 		done = make(chan struct{})
 		r.done = done
+		// Only a pending timed read can block a subsequent reader.
+		if r.interruptCh == nil {
+			r.interruptCh = make(chan struct{})
+		}
 		go func() {
 			mb, err := r.Reader.ReadMultiBuffer()
 			r.mu.Lock()
@@ -152,7 +146,7 @@ func (r *TimeoutWrapperReader) ReadMultiBufferTimeout(duration time.Duration) (M
 			close(done)
 		}()
 	}
-	intCh := r.interruptChanLocked()
+	intCh := r.interruptCh
 	r.mu.Unlock()
 	timer := time.NewTimer(duration)
 	defer timer.Stop()

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 func findFieldCI(fields map[string]json.RawMessage, target string) (string, json.RawMessage, bool) {
@@ -18,31 +17,18 @@ func findFieldCI(fields map[string]json.RawMessage, target string) (string, json
 	return "", nil, false
 }
 
-// foldKey matches strings.EqualFold / encoding/json's Unicode simple case folding
-// (including U+017F 'ſ' -> 's' and U+212A 'K' -> 'k') in O(len(s)) time.
+// Use the smallest rune in each SimpleFold cycle, as encoding/json does.
+// Lowercasing alone misses equivalent keys such as "users" and "uſers".
 func foldKey(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r < utf8.RuneSelf {
-			if 'A' <= r && r <= 'Z' {
-				r += 'a' - 'A'
+	return strings.Map(func(r rune) rune {
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
 			}
-			b.WriteRune(r)
-			continue
+			r = next
 		}
-		minR := r
-		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
-			if next < minR {
-				minR = next
-			}
-		}
-		if minR < utf8.RuneSelf && 'A' <= minR && minR <= 'Z' {
-			minR += 'a' - 'A'
-		}
-		b.WriteRune(minR)
-	}
-	return b.String()
+	}, s)
 }
 
 func hasDuplicateKeyCI(fields map[string]json.RawMessage) (string, bool) {

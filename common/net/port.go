@@ -94,15 +94,11 @@ func (l *PortList) Ports() []uint32 {
 	var seen [65536 / 64]uint64
 	var ports []uint32
 	for _, r := range l.Range {
-		if r == nil || r.From > r.To || r.From > 65535 {
+		if r == nil {
 			continue
 		}
-		to := r.To
-		if to > 65535 {
-			to = 65535
-		}
-		for i := uint64(r.From); i <= uint64(to); i++ {
-			if i%64 == 0 && i+63 <= uint64(to) && seen[i/64] == ^uint64(0) {
+		for i, to := r.From, min(r.To, 65535); i <= to; i++ {
+			if i%64 == 0 && i+63 <= to && seen[i/64] == ^uint64(0) {
 				i += 63
 				continue
 			}
@@ -112,7 +108,7 @@ func (l *PortList) Ports() []uint32 {
 				continue
 			}
 			seen[word] |= bit
-			ports = append(ports, uint32(i))
+			ports = append(ports, i)
 		}
 	}
 	return ports

@@ -5,7 +5,6 @@ import (
 	"io"
 	"net"
 	"sync"
-	"time"
 
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
@@ -31,18 +30,13 @@ type tlsState interface {
 }
 
 type trackedTLSConn struct {
-	*h2Conn
+	tracked *h2Conn
 	tls.Interface
 }
 
-func (c trackedTLSConn) Read(b []byte) (int, error)         { return c.h2Conn.Read(b) }
-func (c trackedTLSConn) Write(b []byte) (int, error)        { return c.h2Conn.Write(b) }
-func (c trackedTLSConn) Close() error                       { return c.h2Conn.Close() }
-func (c trackedTLSConn) LocalAddr() net.Addr                { return c.h2Conn.LocalAddr() }
-func (c trackedTLSConn) RemoteAddr() net.Addr               { return c.h2Conn.RemoteAddr() }
-func (c trackedTLSConn) SetDeadline(t time.Time) error      { return c.h2Conn.SetDeadline(t) }
-func (c trackedTLSConn) SetReadDeadline(t time.Time) error  { return c.h2Conn.SetReadDeadline(t) }
-func (c trackedTLSConn) SetWriteDeadline(t time.Time) error { return c.h2Conn.SetWriteDeadline(t) }
+// Interface forwards all net.Conn methods except Close, which must also
+// unregister the connection and remain safe when the outbound shuts down.
+func (c trackedTLSConn) Close() error { return c.tracked.Close() }
 
 type trackedTLSStateConn struct {
 	trackedTLSConn

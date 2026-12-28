@@ -242,14 +242,8 @@ type UDPReader struct {
 	msg    UDPMessage
 }
 
-func (r *UDPReader) releaseFirstBuf() {
-	if b := r.firstBuf.Swap(nil); b != nil {
-		b.Release()
-	}
-}
-
 func (r *UDPReader) Interrupt() {
-	r.releaseFirstBuf()
+	r.firstBuf.Swap(nil).Release()
 }
 
 func (r *UDPReader) ReadFrom(p []byte) (n int, addr *net.Destination, err error) {

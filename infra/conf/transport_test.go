@@ -664,3 +664,24 @@ func TestXHTTPPostSizeAndCongestion(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitHTTPSessionIDRange(t *testing.T) {
+	for _, tc := range []struct {
+		table    string
+		from, to int32
+		valid    bool
+	}{
+		{"a", 1, 256, false},
+		{"ab", 1, 30, false},
+		{"ab", 31, 31, true},
+		{"ab", 256, 256, true},
+		{"ab", 1, 257, false},
+		{"abcd", 15, 15, false},
+		{"abcd", 16, 16, true},
+	} {
+		cfg := SplitHTTPConfig{SessionIDTable: tc.table, SessionIDLength: Int32Range{From: tc.from, To: tc.to}}
+		if _, err := cfg.Build(); (err == nil) != tc.valid {
+			t.Errorf("table %q, range %d-%d: valid=%t, err=%v", tc.table, tc.from, tc.to, tc.valid, err)
+		}
+	}
+}
