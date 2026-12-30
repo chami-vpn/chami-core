@@ -9,3 +9,11 @@
 Если проблема воспроизводится и в исходном Xray-core, укажите проверенную ревизию. Для связи с авторами исходного проекта используйте [политику безопасности Xray-core](https://github.com/XTLS/Xray-core/security/policy).
 
 Об обычных сбоях можно сообщить через [Issues](https://github.com/chami-vpn/chami-core/issues/new/choose).
+
+## English
+
+Please [submit a private security report](https://github.com/chami-vpn/chami-core/security/advisories/new) for routing bypasses, data exposure or other security issues. Include the fork tag or commit, operating system, architecture, expected behavior, observed behavior and a minimal way to reproduce the issue with synthetic data.
+
+Keep private keys, tokens, subscription URLs, real server addresses and raw traffic captures out of reports. If you also reproduced the issue in Xray-core, include the upstream revision and follow [its disclosure policy](https://github.com/XTLS/Xray-core/security/policy).
+
+Use [Issues](https://github.com/chami-vpn/chami-core/issues/new/choose) for ordinary bugs.

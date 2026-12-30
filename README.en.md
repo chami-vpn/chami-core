@@ -1,87 +1,46 @@
 <h1 align="center"><img src="docs/assets/chami-core-banner.png" alt="ChaMi Core" width="100%"></h1>
 
 <p align="center">
-  <a href="https://github.com/chami-vpn/chami-core/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/chami-vpn/chami-core?style=flat-square&amp;label=release&amp;color=5651E8"></a>
-  <a href="https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush"><img alt="Build and tests" src="https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml/badge.svg?branch=main&amp;event=push"></a>
-  <a href="go.mod"><img alt="Go version" src="https://img.shields.io/github/go-mod/go-version/chami-vpn/chami-core?style=flat-square&amp;label=go&amp;color=087F99"></a>
+  <a href="https://github.com/chami-vpn/chami-core/releases/tag/chami-v26.12.22"><img alt="Chami-core v26.12.22" src="https://img.shields.io/badge/release-v26.12.22-5651E8?style=flat-square"></a>
+  <a href="https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush"><img alt="Checks on main" src="https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml/badge.svg?branch=main&amp;event=push"></a>
+  <a href="go.mod"><img alt="Go 1.27.5" src="https://img.shields.io/badge/Go-1.27.5-087F99?style=flat-square"></a>
+  <a href="LICENSE"><img alt="MPL 2.0" src="https://img.shields.io/badge/license-MPL_2.0-45536A?style=flat-square"></a>
 </p>
 
 <p align="center">
-  <a href="README.md">Русский</a> · <strong>English</strong> &nbsp; | &nbsp; <a href="#quick-start">Quick&nbsp;start</a> · <a href="#build-the-cli">Build&nbsp;the&nbsp;CLI</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="SECURITY.md">Security</a>
+  <a href="README.md">Русский</a> · <strong>English</strong> &nbsp; | &nbsp; <a href="#build">Build</a> · <a href="#go-integration">Go integration</a> · <a href="CHANGELOG.md#english">Changes</a> · <a href="SECURITY.md#english">Security</a>
 </p>
 
-**ChaMi Core** is a cross-platform fork of [Xray-core](https://github.com/XTLS/Xray-core). Embed it in a Go application or build the standalone CLI. The fork stays close to upstream and includes fixes for per-destination UDP routing, DNS and connection recovery.
+**ChaMi Core** is a cross-platform network engine written in Go. Embed it in an application or build the command-line program. The fork follows stable [Xray-core](https://github.com/XTLS/Xray-core) releases and focuses on UDP routing by destination, DNS recovery after temporary failures, and reconnection when the network or server changes.
 
-**The development branch** builds on stable [Xray-core v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) (`cb0b20ee`). With each new stable release, we [retest our patches](CONTRIBUTING.md#обновление-базы-xray) and keep those required by clients or by reproducible core tests.
+**[Chami-core v26.12.22](https://github.com/chami-vpn/chami-core/releases/tag/chami-v26.12.22)** · [Xray-core v26.12.22 baseline](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) · [Changes from upstream](https://github.com/chami-vpn/chami-core/compare/cb0b20ee851d7fd68a903756b0c6ae3cd6486349...chami-v26.12.22)
 
-The release notes below describe the published version. This branch uses the routing interfaces and HTTP/2 settings from the official release. Later Xray additions such as the `userLevel` routing condition and separate Firefox and Safari HTTP/2 profiles are outside this baseline.
+> Use **`chami-v26.12.22`** for this release. The number tracks the upstream version. The `chami-` prefix distinguishes this release from an existing tag that points to different code.
 
-## [ChaMi Core v26.12.28](https://github.com/chami-vpn/chami-core/releases/tag/v26.12.28) · 28 December 2026
-
-- **VLESS Vision** releases pending UDP reads on cancellation or close, including after a UDP/443 rejection.
-- **Transparent proxying** retains the TLS server name and respects the original destination when traffic is redirected.
-- **Hysteria2 servers** close QUIC connections when an account is removed. **XDrive** cleans up empty directories when deleting S3 sessions.
-
-[Compare with v26.12.22](https://github.com/chami-vpn/chami-core/compare/v26.12.22...v26.12.28) · [Source code](https://github.com/chami-vpn/chami-core/tree/2e29d58f77ae1af03e0ec79947baaadd9ee14073) · [Release history (RU)](CHANGELOG.md) · [Release checks](https://github.com/chami-vpn/chami-core/actions/runs/52252466987)
-
-## Quick start
-
-**Building from source?** Use the `v26.12.28` tag in `chami-vpn/chami-core`. [Jump to the CLI build ↓](#build-the-cli)
-
-**Embedding in Go?** Pin the release commit. If your project already imports Xray-core, run these commands in the main module directory.
-
-```sh
-go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@2e29d58f77ae
-go mod tidy
-go list -m github.com/xtls/xray-core
-```
-
-Go writes a pseudo-version to `go.mod`. Check that the replacement in the `go list` output points to `github.com/chami-vpn/chami-core` and ends in `-2e29d58f77ae`. Keep the original `github.com/xtls/xray-core` import path.
-
-<details>
-<summary><strong>Go API and JSON profiles</strong></summary>
-
-If you call `Router.PickRoute` directly, use `router.ContextFromSession` to create the context. Check the returned error before reading `route.OutboundTag` and `route.RuleTag`. Use `dns.New` with an empty server list for system DNS. The gRPC constructors `NewHunkConn` and `NewMultiHunkConn` now return a connection without a separate cleanup function. [Go API changes (RU)](CHANGELOG.md#go-api)
-
-JSON profiles accept `tcp` and `raw` as well as `splithttp` and `xhttp` in the `network` field. XHTTP over HTTP/2 supports `h2Params`.
-
-The core accepts flat Xray settings and [nested configurations](infra/conf/nested_outbound_test.go) for a single server.
-
-| Protocol | Field | Supported layout |
-| --- | --- | --- |
-| VLESS, VMess | `settings.vnext` | One server with one user |
-| HTTP, SOCKS | `settings.servers` | One server. If non-empty, the `users` array must have one entry |
-| Trojan, Shadowsocks | `settings.servers` | One server |
-
-Use separate outbounds for multiple servers. Standard Xray validation applies after conversion.
-
-</details>
-
-## What the fork changes
+## Client behavior
 
 | Area | Behavior |
 | --- | --- |
-| [UDP over TUN](proxy/tun/udp_fullcone.go) and [Freedom](proxy/freedom/tun_mapping.go) | Each destination gets its own routing decision, even on a shared socket. Direct flows matching one rule can share an external port. |
-| [DNS](app/dns/negative_cache_test.go) | A successful A or AAAA result remains available when the other lookup fails. The resolver limits query time and respects negative response lifetimes. |
-| [VLESS](proxy/vless/outbound), [Vision](proxy/proxy.go) and [REALITY](transport/internet/reality) | Cancellation interrupts retry delays. A failed TLS or REALITY handshake closes the socket. |
-| [XHTTP](transport/internet/splithttp) | XMUX rotation accounts for active `packet-up` requests. Cancelling one caller during ALPN negotiation leaves other callers running. |
-| [Hysteria2](transport/internet/hysteria) and [mKCP](transport/internet/kcp) | New Hysteria2 connections can use a fresh session when outgoing packets go unanswered. mKCP synchronizes reads, deadlines and buffer cleanup. |
-| [gRPC](transport/internet/grpc) and [TLS](transport/internet/tls/config.go) | gRPC clients dial on the first RPC and serialize sends with stream closure. TLS certificate reloads are synchronized with reads. |
-| [Core](core/runtime/instance.go), [logging](app/log/log.go) and [timers](common/signal/timer.go) | Closing a temporary instance restores the previous dialer and log handler. Replacing a timeout invalidates the previous check. |
+| [TUN UDP](proxy/tun/udp_fullcone.go) | When an application sends packets to several destinations through one socket, the core selects a route for each destination. [Direct connections](proxy/freedom/tun_mapping.go) under the same fixed rule can share a source port. |
+| [DNS](app/dns/negative_cache_test.go) | Temporary failures allow an early retry. If an A or AAAA lookup fails, the successful answer for the other address family remains available. |
+| [VLESS Vision](proxy/vless/outbound) and [REALITY](transport/internet/reality) | Cancellation stops further connection attempts. A failed handshake closes the underlying socket. |
+| [XHTTP](transport/internet/splithttp) and [HTTP/2](common/http2) | Connection cleanup accounts for pending streams. Canceling a request lets other clients finish protocol negotiation. |
+| [Hysteria2](transport/internet/hysteria) | When an existing path stops responding, a new connection can use a separate session. |
+| [gRPC](transport/internet/grpc/encoding) and [mKCP](transport/internet/kcp) | Closing a connection unblocks pending operations. mKCP honors deadline updates during a read. |
 
-## Build the CLI
+[Full release notes and compatibility](CHANGELOG.md#english) · [Upstream update process](CONTRIBUTING.md#обновление-базы-xray)
 
-Release `v26.12.28` requires Git and [Go 1.27.5](go.mod). Check out the release and verify its dependencies.
+## Build
+
+This is a source release. Install Git and [Go 1.27.5](go.mod).
 
 ```sh
-git clone --branch v26.12.28 --depth 1 https://github.com/chami-vpn/chami-core.git
+git clone --branch chami-v26.12.22 --depth 1 https://github.com/chami-vpn/chami-core.git
 cd chami-core
-git rev-parse --short=8 HEAD
+git describe --tags --exact-match
 go mod download
 go mod verify
 ```
-
-Check that `git rev-parse` printed `2e29d58f`. This release includes upstream Xray-core changes through [`cfae0322`](https://github.com/XTLS/Xray-core/commit/cfae0322b45a1b31e774499cd3acfdd1a45d5978).
 
 **Linux and macOS**
 
@@ -98,48 +57,48 @@ go build -mod=readonly -trimpath -buildvcs=false -ldflags="-buildid=" -o .\chami
 .\chami-core.exe version
 ```
 
-The `version` command reports the upstream version, `Xray 26.12.22`. Identify this ChaMi Core release by its tag `v26.12.28` and commit `2e29d58f`.
+The `version` command reports the upstream version, `Xray 26.12.22`. Use the Git tag to identify the fork release. Run `./chami-core run -test -c config.json` to check your own configuration.
 
 <details>
-<summary><strong>Validate a configuration without starting a server</strong></summary>
+<summary><strong>Check the build offline</strong></summary>
 
-On Linux and macOS, pass this minimal configuration through standard input.
+On Linux or macOS, pass a minimal configuration over standard input.
 
 ```sh
 printf '%s\n' '{"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"block"}]}}]}' |
   ./chami-core run -test -format json -c stdin:
 ```
 
-Expect `Configuration OK.`. To check your own file, run `./chami-core run -test -c config.json`. Check server reachability separately.
+`Configuration OK.` means the core accepted the configuration. This check does not connect to a server.
 
 </details>
 
-## Platforms and tests
+## Go integration
 
-[Release checks](https://github.com/chami-vpn/chami-core/actions/runs/52252466987) cover eight CLI builds and a separate race test job. The [CI workflow](.github/workflows/core-ci.yml) lists the packages covered by `go vet` and `go test -race`.
+For projects that already import `github.com/xtls/xray-core`, run these commands in the main module. Keep your existing import paths.
 
-| Platform | CLI builds | Additional checks |
-| --- | --- | --- |
-| Linux | x86-64, ARM64 | Race tests including HTTP, gRPC, VLESS Vision and Shadowsocks UDP |
-| macOS | x86-64, ARM64 | `go vet` for ARM64 and local race tests on ARM64 |
-| Windows | x86-64, ARM64 | `go vet` for x86-64 |
-| FreeBSD | x86-64 | `go vet` for x86-64 |
-| Android | ARM64 | `go vet` for ARM64 and connection tests on a physical phone, a phone emulator and a TV emulator |
+```sh
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@chami-v26.12.22
+go mod tidy
+go list -m github.com/xtls/xray-core
+```
 
-The core handles traffic the OS sends to it. A `direct` rule intentionally bypasses the proxy. On Android, some requests can still go directly to the network after the OS reports a VPN connection and before traffic enters the tunnel. TCP and UDP requests in flight during a server switch may need a retry.
+Go resolves the tag to a pseudo-version. Check that the replacement points to `github.com/chami-vpn/chami-core` and that its suffix matches the first 12 characters of the release commit.
 
-[CI runs](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush) · [Local tests (RU)](CONTRIBUTING.md#проверка) · [Release notes](https://github.com/chami-vpn/chami-core/releases/tag/v26.12.28)
+- [Validate JSON](infra/conf/serial/loader.go) with `ValidateJSONConfig` without changing the process environment.
+- Use [`SetFileReader`](common/platform/filesystem/file.go) to load assets through your application.
+- [Nested profiles](infra/conf/nested_outbound_test.go) may use `settings.vnext` or `settings.servers` for a single server. Define separate outbounds for multiple servers.
 
-## Contributing
+> Check the [migration notes](CHANGELOG.md#english) before upgrading if you use `routing.rules[].userLevel`. The router in this release does not match rules by user level.
 
-[Report a bug or request a feature](https://github.com/chami-vpn/chami-core/issues/new/choose) · [Contribution guide](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md)
+## Checks and contributions
 
-If you suspect a leak or a routing bypass, [report it privately](https://github.com/chami-vpn/chami-core/security/advisories/new). Remove keys, server addresses and subscription URLs from examples.
+[GitHub Actions](.github/workflows/core-ci.yml) runs Go race tests on Linux and builds the CLI for Linux, Windows and macOS on amd64 and arm64, Android on arm64, and FreeBSD on amd64. Cross-compilation verifies the build. Device testing is separate.
 
-## Credits and license
+The core handles traffic delivered to it by the host. A `direct` rule allows a direct connection. Until the operating system establishes a tunnel, traffic may use the underlying network. Some requests may need a retry after an interruption.
 
-<a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MPL_2.0-46516A?style=flat-square"></a>
+[Run local checks](CONTRIBUTING.md#проверка) · [Report a bug](https://github.com/chami-vpn/chami-core/issues/new/choose) · [Report a vulnerability](SECURITY.md#english)
 
-ChaMi Core builds on the work of [Project X](https://github.com/XTLS) and the [Xray-core](https://github.com/XTLS/Xray-core) contributors, with roots in [V2Ray](https://github.com/v2fly/v2ray-core).
+---
 
-The source code is available under the [Mozilla Public License 2.0](LICENSE). [Connect-IP](transport/internet/masque/connectip/LICENSE) and other third-party components retain their own licenses.
+Built on the work of [Project X](https://github.com/XTLS) and the [Xray-core](https://github.com/XTLS/Xray-core) and [V2Ray](https://github.com/v2fly/v2ray-core) contributors. Released under the [Mozilla Public License 2.0](LICENSE). [Connect-IP](transport/internet/masque/connectip/LICENSE) and other third-party components retain their own licenses.
