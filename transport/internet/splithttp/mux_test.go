@@ -14,7 +14,7 @@ func (f *fakeRoundTripper) IsClosed() bool {
 }
 
 func TestMaxConnections(t *testing.T) {
-	xmuxConfig := XmuxConfig{
+	xmuxConfig := &XmuxConfig{
 		MaxConnections: &RangeConfig{From: 4, To: 4},
 	}
 
@@ -33,7 +33,7 @@ func TestMaxConnections(t *testing.T) {
 }
 
 func TestCMaxReuseTimes(t *testing.T) {
-	xmuxConfig := XmuxConfig{
+	xmuxConfig := &XmuxConfig{
 		CMaxReuseTimes: &RangeConfig{From: 2, To: 2},
 	}
 
@@ -52,7 +52,7 @@ func TestCMaxReuseTimes(t *testing.T) {
 }
 
 func TestMaxConcurrency(t *testing.T) {
-	xmuxConfig := XmuxConfig{
+	xmuxConfig := &XmuxConfig{
 		MaxConcurrency: &RangeConfig{From: 2, To: 2},
 	}
 
@@ -73,7 +73,7 @@ func TestMaxConcurrency(t *testing.T) {
 }
 
 func TestDefault(t *testing.T) {
-	xmuxConfig := XmuxConfig{}
+	xmuxConfig := &XmuxConfig{}
 
 	xmuxManager := NewXmuxManager(xmuxConfig, func() XmuxConn {
 		return &fakeRoundTripper{}
@@ -92,7 +92,7 @@ func TestDefault(t *testing.T) {
 }
 
 func TestGetExistingXmuxClient(t *testing.T) {
-	xmuxConfig := XmuxConfig{
+	xmuxConfig := &XmuxConfig{
 		MaxConnections: &RangeConfig{From: 2, To: 2},
 	}
 
@@ -108,5 +108,22 @@ func TestGetExistingXmuxClient(t *testing.T) {
 		if xmuxManager.GetExistingXmuxClient(context.Background()) != xmuxClient {
 			t.Error("did not reuse the existing client")
 		}
+	}
+}
+
+func TestXmuxSnapshot(t *testing.T) {
+	cfg := &XmuxConfig{HMaxRequestTimes: &RangeConfig{From: 7, To: 7}}
+	manager := NewXmuxManager(cfg, func() XmuxConn { return &fakeRoundTripper{} })
+	cfg.HMaxRequestTimes.From, cfg.HMaxRequestTimes.To = 99, 99
+	if got := manager.GetXmuxClient(t.Context()).LeftRequests.Load(); got != 7 {
+		t.Fatalf("got %d requests, want 7", got)
+	}
+}
+
+func TestXmuxNilConfig(t *testing.T) {
+	manager := NewXmuxManager(nil, func() XmuxConn { return &fakeRoundTripper{} })
+	first := manager.GetXmuxClient(t.Context())
+	if first == nil || manager.GetXmuxClient(t.Context()) != first {
+		t.Fatal("nil configuration should reuse the default client")
 	}
 }

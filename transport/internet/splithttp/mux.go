@@ -10,6 +10,7 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
+	"google.golang.org/protobuf/proto"
 )
 
 type XmuxConn interface {
@@ -19,6 +20,7 @@ type XmuxConn interface {
 type XmuxClient struct {
 	XmuxConn     XmuxConn
 	Running      atomic.Int32
+	inflight     atomic.Int32
 	leftUsage    int32
 	LeftRequests atomic.Int32
 	UnreusableAt time.Time
@@ -34,22 +36,38 @@ func (c *XmuxClient) DoneRunning() {
 	c.maybeClose()
 }
 
-// close the XmuxConn if it is not used and has no running requests
+func (c *XmuxClient) addInflight() {
+	c.inflight.Add(1)
+}
+
+func (c *XmuxClient) doneInflight() {
+	c.inflight.Add(-1)
+	c.maybeClose()
+}
+
+// close the XmuxConn if it is not used and has no running or in-flight requests
 func (c *XmuxClient) maybeClose() {
-	if c.NotUsed.Load() && c.Running.Load() <= 0 {
+	if c.NotUsed.Load() && c.Running.Load() <= 0 && c.inflight.Load() <= 0 {
 		common.Close(c.XmuxConn)
 	}
 }
 
 type XmuxManager struct {
-	xmuxConfig  XmuxConfig
+	xmuxConfig  *XmuxConfig
 	concurrency int32
 	connections int32
 	newConnFunc func() XmuxConn
 	xmuxClients []*XmuxClient
 }
 
-func NewXmuxManager(xmuxConfig XmuxConfig, newConnFunc func() XmuxConn) *XmuxManager {
+// NewXmuxManager snapshots the settings once, including the ranges sampled
+// later when new clients are created.
+func NewXmuxManager(xmuxConfig *XmuxConfig, newConnFunc func() XmuxConn) *XmuxManager {
+	if xmuxConfig == nil {
+		xmuxConfig = &XmuxConfig{}
+	} else {
+		xmuxConfig = proto.CloneOf(xmuxConfig)
+	}
 	return &XmuxManager{
 		xmuxConfig:  xmuxConfig,
 		concurrency: xmuxConfig.GetNormalizedMaxConcurrency().rand(),
@@ -92,14 +110,25 @@ func (m *XmuxManager) newXmuxClient() *XmuxClient {
 }
 
 func (m *XmuxManager) GetXmuxClient(ctx context.Context) *XmuxClient { // when locking
-	return m.getXmuxClient(ctx, true)
+	client, retired := m.getXmuxClientRetiring(ctx, true)
+	closeRetiredXmuxClients(retired)
+	return client
 }
 
 func (m *XmuxManager) GetExistingXmuxClient(ctx context.Context) *XmuxClient {
-	return m.getXmuxClient(ctx, false)
+	client, retired := m.getXmuxClientRetiring(ctx, false)
+	closeRetiredXmuxClients(retired)
+	return client
 }
 
-func (m *XmuxManager) getXmuxClient(ctx context.Context, create bool) *XmuxClient {
+func closeRetiredXmuxClients(retired []*XmuxClient) {
+	for _, c := range retired {
+		c.maybeClose()
+	}
+}
+
+func (m *XmuxManager) getXmuxClientRetiring(ctx context.Context, create bool) (*XmuxClient, []*XmuxClient) {
+	var retired []*XmuxClient
 	for i := 0; i < len(m.xmuxClients); {
 		xmuxClient := m.xmuxClients[i]
 		if xmuxClient.XmuxConn.IsClosed() ||
@@ -112,7 +141,7 @@ func (m *XmuxManager) getXmuxClient(ctx context.Context, create bool) *XmuxClien
 				", LeftRequests = ", xmuxClient.LeftRequests.Load(),
 				", UnreusableAt = ", xmuxClient.UnreusableAt)
 			xmuxClient.NotUsed.Store(true)
-			xmuxClient.maybeClose()
+			retired = append(retired, xmuxClient)
 			m.xmuxClients = append(m.xmuxClients[:i], m.xmuxClients[i+1:]...)
 		} else {
 			i++
@@ -121,15 +150,15 @@ func (m *XmuxManager) getXmuxClient(ctx context.Context, create bool) *XmuxClien
 
 	if len(m.xmuxClients) == 0 {
 		if !create {
-			return nil
+			return nil, retired
 		}
 		errors.LogDebug(ctx, "XMUX: creating xmuxClient because xmuxClients is empty")
-		return m.newXmuxClient()
+		return m.newXmuxClient(), retired
 	}
 
 	if create && m.connections > 0 && len(m.xmuxClients) < int(m.connections) {
 		errors.LogDebug(ctx, "XMUX: creating xmuxClient because maxConnections was not hit, xmuxClients = ", len(m.xmuxClients))
-		return m.newXmuxClient()
+		return m.newXmuxClient(), retired
 	}
 
 	xmuxClients := make([]*XmuxClient, 0)
@@ -145,10 +174,10 @@ func (m *XmuxManager) getXmuxClient(ctx context.Context, create bool) *XmuxClien
 
 	if len(xmuxClients) == 0 {
 		if !create {
-			return nil
+			return nil, retired
 		}
 		errors.LogDebug(ctx, "XMUX: creating xmuxClient because maxConcurrency was hit, xmuxClients = ", len(m.xmuxClients))
-		return m.newXmuxClient()
+		return m.newXmuxClient(), retired
 	}
 
 	i, _ := rand.Int(rand.Reader, big.NewInt(int64(len(xmuxClients))))
@@ -156,5 +185,5 @@ func (m *XmuxManager) getXmuxClient(ctx context.Context, create bool) *XmuxClien
 	if xmuxClient.leftUsage > 0 {
 		xmuxClient.leftUsage -= 1
 	}
-	return xmuxClient
+	return xmuxClient, retired
 }

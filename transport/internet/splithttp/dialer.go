@@ -18,6 +18,7 @@ import (
 	"github.com/apernet/quic-go/http3"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	xctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/net"
@@ -38,7 +39,9 @@ type dialerConf struct {
 }
 
 type dialer struct {
+	h2       h2Connections
 	ctx      context.Context
+	cancel   context.CancelFunc
 	settings *internet.MemoryStreamConfig
 
 	mu     sync.Mutex
@@ -47,14 +50,17 @@ type dialer struct {
 }
 
 func NewDialer(ctx context.Context, streamSettings *internet.MemoryStreamConfig) (internet.Dialer, error) {
+	ctx, cancel := context.WithCancel(ctx)
 	return &dialer{
 		ctx:      ctx,
+		cancel:   cancel,
 		settings: streamSettings,
 		xmux:     make(map[dialerConf]*XmuxManager),
 	}, nil
 }
 
 func (d *dialer) Close() error {
+	d.cancel()
 	d.mu.Lock()
 	d.closed = true
 	managers := d.xmux
@@ -65,11 +71,12 @@ func (d *dialer) Close() error {
 	}
 	d.mu.Unlock()
 
+	d.h2.closeAll()
 	closeXmuxClients(clients)
 	return nil
 }
 
-func (d *dialer) getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (DialerClient, *XmuxClient, error) {
+func (d *dialer) getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig, packet bool) (DialerClient, *XmuxClient, error) {
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 
 	if browser_dialer.HasBrowserDialer() && realityConfig == nil {
@@ -77,12 +84,12 @@ func (d *dialer) getHTTPClient(ctx context.Context, dest net.Destination, stream
 	}
 
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
 	if err := d.ctx.Err(); err != nil {
+		d.mu.Unlock()
 		return nil, nil, err
 	}
 	if d.closed {
+		d.mu.Unlock()
 		return nil, nil, errors.New("XHTTP dialer closed")
 	}
 
@@ -90,10 +97,6 @@ func (d *dialer) getHTTPClient(ctx context.Context, dest net.Destination, stream
 	xmuxManager, found := d.xmux[key]
 	if !found {
 		transportConfig := streamSettings.ProtocolSettings.(*Config)
-		var xmuxConfig XmuxConfig
-		if transportConfig.Xmux != nil {
-			xmuxConfig = *transportConfig.Xmux
-		}
 
 		var h2Config *http.HTTP2Config
 		version := decideHTTPVersion(tls.ConfigFromStreamSettings(streamSettings), realityConfig)
@@ -101,17 +104,27 @@ func (d *dialer) getHTTPClient(ctx context.Context, dest net.Destination, stream
 			var err error
 			h2Config, err = transportConfig.parseH2Params()
 			if err != nil {
+				d.mu.Unlock()
 				return nil, nil, err
 			}
 		}
 
-		xmuxManager = NewXmuxManager(xmuxConfig, func() XmuxConn {
-			return createHTTPClient(d.ctx, dest, streamSettings, h2Config)
+		xmuxManager = NewXmuxManager(transportConfig.Xmux, func() XmuxConn {
+			return d.createHTTPClient(dest, streamSettings, h2Config)
 		})
 		d.xmux[key] = xmuxManager
 	}
 
-	xmuxClient := xmuxManager.GetXmuxClient(ctx)
+	xmuxClient, retired := xmuxManager.getXmuxClientRetiring(ctx, true)
+	// Reserve the reference before another caller can retire this client.
+	if packet {
+		xmuxClient.addInflight()
+	} else {
+		xmuxClient.AddRunning()
+	}
+	d.mu.Unlock()
+
+	closeRetiredXmuxClients(retired)
 	return xmuxClient.XmuxConn.(DialerClient), xmuxClient, nil
 }
 
@@ -136,7 +149,7 @@ func decideHTTPVersion(tlsConfig *tls.Config, realityConfig *reality.Config) str
 	return "auto"
 }
 
-func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig, h2Config *http.HTTP2Config) DialerClient {
+func (d *dialer) createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStreamConfig, h2Config *http.HTTP2Config) DialerClient {
 	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 
@@ -185,16 +198,23 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 		keepAlivePeriod = time.Duration(streamSettings.ProtocolSettings.(*Config).Xmux.HKeepAlivePeriod) * time.Second
 	}
 
-	clientCtx, cancel := context.WithCancel(parentCtx)
+	clientCtx, cancel := context.WithCancel(d.ctx)
 	client := &DefaultDialerClient{
 		ctx:             clientCtx,
 		cancel:          cancel,
 		transportConfig: transportConfig,
-		uploadRawPool:   &sync.Pool{},
+	}
+
+	trackedDial := func(ctxInner context.Context) (net.Conn, error) {
+		conn, err := dialContext(ctxInner)
+		if err != nil {
+			return nil, err
+		}
+		return d.h2.track(conn)
 	}
 
 	httpConfig := http2.ClientConfig{
-		Dial:            dialContext,
+		Dial:            trackedDial,
 		HTTP2:           h2Config,
 		IdleConnTimeout: net.ConnIdleTimeout,
 		ReadIdleTimeout: max(keepAlivePeriod, 0),
@@ -250,7 +270,9 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 			QUICConfig:      quicConfig,
 			TLSClientConfig: gotlsConfig,
 			Dial: func(ctx context.Context, addr string, tlsCfg *gotls.Config, cfg *quic.Config) (*quic.Conn, error) {
-				rawConn, err := streamSettings.FinalMask.DialUDP(ctx, dest)
+				dialCtx, cancelDial := xctx.ContextWithParents(ctx, clientCtx)
+				defer cancelDial()
+				rawConn, err := streamSettings.FinalMask.DialUDP(dialCtx, dest)
 				if err != nil {
 					return nil, errors.New("failed to dial to dest").Base(err)
 				}
@@ -263,14 +285,21 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 					tlsCfg.GetCertificate = nil
 				}
 
-				conn, err := tr.DialEarly(ctx, udpAddr, tlsCfg, cfg)
+				conn, err := tr.DialEarly(dialCtx, udpAddr, tlsCfg, cfg)
 				if err != nil {
 					// pktConn first: tr.Close() waits for the read from it to return, which with dialerProxy has no deadline
 					pktConn.Close()
 					tr.Close()
 					return nil, err
 				}
-				context.AfterFunc(conn.Context(), func() { pktConn.Close(); tr.Close() })
+				stopConn := context.AfterFunc(clientCtx, func() {
+					_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+				})
+				context.AfterFunc(conn.Context(), func() {
+					stopConn()
+					pktConn.Close()
+					tr.Close()
+				})
 
 				switch quicParams.Congestion {
 				case "reno":
@@ -290,18 +319,29 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 	case "auto":
 		transport = &http2.ALPNTransport{
 			ClientConfig:     httpConfig,
+			BaseContext:      clientCtx,
 			OnProtocolChange: func() { client.closed.Store(true) },
 		}
 	default:
-		transport = httpConfig.NewHTTP1Transport()
-		client.dialUploadConn = dialContext
+		streamTransport := httpConfig.NewHTTP1Transport()
+		transport = streamTransport
+		packetTransport := streamTransport.Clone()
+		packetTransport.DisableKeepAlives = false
+		// Bound concurrent uploads when a peer accepts data but delays replies.
+		packetTransport.MaxConnsPerHost = 6
+		client.packetTransport = packetTransport
 	}
 
-	client.client = &http.Client{Transport: transport}
+	client.client = &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	return client
 }
 
-func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connection, error) {
+func (d *dialer) Dial(ctx context.Context, dest net.Destination) (result stat.Connection, dialErr error) {
 	streamSettings := d.settings
 	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
@@ -339,10 +379,19 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 	requestURL.Path = transportConfiguration.GetNormalizedPath()
 	requestURL.RawQuery = transportConfiguration.GetNormalizedQuery()
 
-	httpClient, xmuxClient, err := d.getHTTPClient(ctx, dest, streamSettings)
+	httpClient, xmuxClient, err := d.getHTTPClient(ctx, dest, streamSettings, false)
 	if err != nil {
 		return nil, err
 	}
+	var ownedXmux []*XmuxClient
+	if xmuxClient != nil {
+		ownedXmux = append(ownedXmux, xmuxClient)
+	}
+	defer func() {
+		for _, c := range ownedXmux {
+			c.DoneRunning()
+		}
+	}()
 
 	mode := transportConfiguration.Mode
 	if mode == "" || mode == "auto" {
@@ -407,21 +456,23 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 		}
 		requestURL2.Path = config2.GetNormalizedPath()
 		requestURL2.RawQuery = config2.GetNormalizedQuery()
-		httpClient2, xmuxClient2, err = d.getHTTPClient(ctx, dest2, memory2)
+		httpClient2, xmuxClient2, err = d.getHTTPClient(ctx, dest2, memory2, false)
 		if err != nil {
 			return nil, err
+		}
+		if xmuxClient2 != nil {
+			ownedXmux = append(ownedXmux, xmuxClient2)
 		}
 		errors.LogInfo(ctx, fmt.Sprintf("XHTTP is downloading from %s, mode %s, HTTP version %s, host %s", dest2, "stream-down", httpVersion2, requestURL2.Host))
 	}
 
-	if xmuxClient != nil {
-		xmuxClient.AddRunning()
-	}
-	if xmuxClient2 != nil && xmuxClient2 != xmuxClient {
-		xmuxClient2.AddRunning()
-	}
 	var closed atomic.Int32
+	connOwned := ownedXmux
+	ownedXmux = nil
 
+	// The caller owns setup; a successfully returned connection owns the requests.
+	streamCtx, cancelStreams := xctx.ContextWithParents(context.WithoutCancel(ctx), d.ctx)
+	stopDialCancel := context.AfterFunc(ctx, cancelStreams)
 	reader, writer := io.Pipe()
 	conn := splitConn{
 		writer: writer,
@@ -429,31 +480,45 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 			if closed.Add(1) > 1 {
 				return
 			}
-			if xmuxClient != nil {
-				xmuxClient.DoneRunning()
-			}
-			if xmuxClient2 != nil && xmuxClient2 != xmuxClient {
-				xmuxClient2.DoneRunning()
+			cancelStreams()
+			for _, c := range connOwned {
+				c.DoneRunning()
 			}
 		},
 	}
+
+	committed := false
+	defer func() {
+		stopDialCancel()
+		if !committed {
+			conn.Close()
+			return
+		}
+		if err := ctx.Err(); err != nil {
+			result, dialErr = nil, err
+		}
+		if dialErr != nil {
+			conn.Close()
+		}
+	}()
 
 	if mode == "stream-one" {
 		requestURL.Path = transportConfiguration.GetNormalizedPath()
 		if xmuxClient != nil {
 			xmuxClient.LeftRequests.Add(-1)
 		}
-		conn.reader, conn.remoteAddr, conn.localAddr, err = httpClient.OpenStream(ctx, requestURL.String(), sessionId, reader, false)
-		if err != nil { // browser dialer only
+		conn.reader, conn.remoteAddr, conn.localAddr, err = httpClient.OpenStream(streamCtx, requestURL.String(), sessionId, reader, false)
+		if err != nil {
 			return nil, err
 		}
+		committed = true
 		return stat.Connection(&conn), nil
 	} else { // stream-down
 		if xmuxClient2 != nil {
 			xmuxClient2.LeftRequests.Add(-1)
 		}
-		conn.reader, conn.remoteAddr, conn.localAddr, err = httpClient2.OpenStream(ctx, requestURL2.String(), sessionId, nil, false)
-		if err != nil { // browser dialer only
+		conn.reader, conn.remoteAddr, conn.localAddr, err = httpClient2.OpenStream(streamCtx, requestURL2.String(), sessionId, nil, false)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -461,10 +526,11 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 		if xmuxClient != nil {
 			xmuxClient.LeftRequests.Add(-1)
 		}
-		_, _, _, err = httpClient.OpenStream(ctx, requestURL.String(), sessionId, reader, true)
-		if err != nil { // browser dialer only
+		_, _, _, err = httpClient.OpenStream(streamCtx, requestURL.String(), sessionId, reader, true)
+		if err != nil {
 			return nil, err
 		}
+		committed = true
 		return stat.Connection(&conn), nil
 	}
 
@@ -476,11 +542,7 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 	}
 
 	maxUploadSize := scMaxEachPostBytes.rand()
-	// WithSizeLimit(0) will still allow single bytes to pass, and a lot of
-	// code relies on this behavior. Subtract 1 so that together with
-	// uploadWriter wrapper, exact size limits can be enforced
-	// uploadPipeReader, uploadPipeWriter := pipe.New(pipe.WithSizeLimit(maxUploadSize - 1))
-	uploadPipeReader, uploadPipeWriter := pipe.New(pipe.WithSizeLimit(max(0, maxUploadSize-buf.Size)))
+	uploadPipeReader, uploadPipeWriter := newUploadPipe(streamCtx, maxUploadSize)
 
 	conn.writer = uploadWriter{
 		uploadPipeWriter,
@@ -493,6 +555,12 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 
 		dynamicHTTPClient := httpClient
 		dynamicXmuxClient := xmuxClient
+		var heldXmuxClient *XmuxClient
+		defer func() {
+			if heldXmuxClient != nil {
+				heldXmuxClient.doneInflight()
+			}
+		}()
 		for {
 			// by offloading the uploads into a buffered pipe, multiple conn.Write
 			// calls get automatically batched together into larger POST requests.
@@ -512,7 +580,7 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 
 				wroteRequest := done.New()
 
-				ctx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+				ctx := httptrace.WithClientTrace(streamCtx, &httptrace.ClientTrace{
 					WroteRequest: func(httptrace.WroteRequestInfo) {
 						wroteRequest.Close()
 					},
@@ -521,16 +589,22 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 				seqStr := strconv.FormatInt(seq, 10)
 				seq += 1
 
+				var delay time.Duration
 				if scMinPostsIntervalMs.From > 0 {
-					time.Sleep(time.Duration(scMinPostsIntervalMs.rand())*time.Millisecond - time.Since(lastWrite))
+					delay = time.Duration(scMinPostsIntervalMs.rand())*time.Millisecond - time.Since(lastWrite)
+				}
+				if !waitForPost(streamCtx, delay) {
+					buf.ReleaseMulti(chunk)
+					buf.ReleaseMulti(remainder)
+					uploadPipeReader.Interrupt()
+					return
 				}
 
 				lastWrite = time.Now()
 
 				if dynamicXmuxClient != nil && (dynamicXmuxClient.LeftRequests.Add(-1) <= 0 ||
 					(dynamicXmuxClient.UnreusableAt != time.Time{} && lastWrite.After(dynamicXmuxClient.UnreusableAt))) {
-					var err error
-					dynamicHTTPClient, dynamicXmuxClient, err = d.getHTTPClient(ctx, dest, streamSettings)
+					newHTTP, newXmux, err := d.getHTTPClient(ctx, dest, streamSettings, true)
 					if err != nil {
 						buf.ReleaseMulti(chunk)
 						buf.ReleaseMulti(remainder)
@@ -538,9 +612,22 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 						uploadPipeReader.Interrupt()
 						return
 					}
+					if heldXmuxClient != nil {
+						heldXmuxClient.doneInflight()
+					}
+					heldXmuxClient = newXmux
+					dynamicHTTPClient = newHTTP
+					dynamicXmuxClient = newXmux
 				}
 
-				go func(hClient DialerClient) {
+				reqXmux := dynamicXmuxClient
+				if reqXmux != nil {
+					reqXmux.addInflight()
+				}
+				go func(hClient DialerClient, xClient *XmuxClient) {
+					if xClient != nil {
+						defer xClient.doneInflight()
+					}
 					err := hClient.PostPacket(
 						ctx,
 						requestURL.String(),
@@ -554,16 +641,40 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 						uploadPipeReader.Interrupt()
 						doSplit.Store(false)
 					}
-				}(dynamicHTTPClient)
+				}(dynamicHTTPClient, reqXmux)
 
 				if _, ok := dynamicHTTPClient.(*DefaultDialerClient); ok {
 					<-wroteRequest.Wait()
 				}
 			}
+			buf.ReleaseMulti(remainder)
 		}
 	}()
 
+	committed = true
 	return stat.Connection(&conn), nil
+}
+
+func newUploadPipe(ctx context.Context, maxUploadSize int32) (*pipe.Reader, *pipe.Writer) {
+	// The pipe permits one more buffer when its length equals the limit.
+	reader, writer := pipe.New(pipe.WithSizeLimit(max(0, maxUploadSize-buf.Size)))
+	// An idle uploader may be blocked in ReadMultiBuffer when its dialer closes.
+	context.AfterFunc(ctx, reader.Interrupt)
+	return reader, writer
+}
+
+// waitForPost preserves packet pacing while allowing Close to stop a pending upload.
+func waitForPost(ctx context.Context, delay time.Duration) bool {
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+		}
+	}
+	return ctx.Err() == nil
 }
 
 // A wrapper around pipe that ensures the size limit is exactly honored.
@@ -590,10 +701,11 @@ func (w uploadWriter) Write(b []byte) (int, error) {
 	common.Must2(buffer.Write(b))
 
 	var writed int
-	for _, buff := range buffer.MultiBuffer {
+	for i, buff := range buffer.MultiBuffer {
 		n := int(buff.Len())
 		err := w.WriteMultiBuffer(buf.MultiBuffer{buff})
 		if err != nil {
+			buf.ReleaseMulti(buffer.MultiBuffer[i+1:])
 			return writed, err
 		}
 		writed += n

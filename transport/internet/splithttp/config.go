@@ -522,6 +522,10 @@ func (c *Config) GenerateSessionID() string {
 		table = predefined
 	}
 	if table != "" && length > 0 {
+		const maxSessionIDLength = 256
+		if length > maxSessionIDLength {
+			length = maxSessionIDLength
+		}
 		id := make([]byte, length)
 		for i := range id {
 			id[i] = table[rand.N(len(table))]
