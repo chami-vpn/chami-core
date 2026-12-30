@@ -110,6 +110,7 @@ type Firewall struct {
 
 // Handler handles Freedom connections.
 type Handler struct {
+	tunMappings     udpMappings
 	parent          *proxyman.Handler
 	policyManager   *policy.Instance
 	config          *Config
@@ -285,7 +286,13 @@ func (h *Handler) blackhole(ctx context.Context, input buf.Reader, output buf.Wr
 		common.Must2(mbc.Write(rule.reply))
 		output.WriteMultiBuffer(mbc.MultiBuffer)
 		// Sleep a little here to make sure the reply is sent to client.
-		time.Sleep(time.Second)
+		select {
+		case <-ctx.Done():
+			common.Interrupt(input)
+			common.Interrupt(output)
+			return nil
+		case <-time.After(time.Second):
+		}
 	}
 	done := make(chan struct{})
 	go func() { // a DispatchLink inbound's reader ignores Interrupt, so don't wait for this copy
@@ -294,6 +301,9 @@ func (h *Handler) blackhole(ctx context.Context, input buf.Reader, output buf.Wr
 	}()
 	select {
 	case <-done:
+	case <-ctx.Done():
+		common.Interrupt(input)
+		common.Interrupt(output)
 	case <-time.After(delay):
 		common.Interrupt(input)
 		common.Interrupt(output)
@@ -360,9 +370,10 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	output := link.Writer
 
 	var conn stat.Connection
+	var preDialIfaceGen uint64
 	var blockedDest *net.Destination
 	var blockedRule *Firewall
-	err := retry.ExponentialBackoff(5, 100).On(func() error {
+	err := retry.ExponentialBackoffContext(ctx, 5, 100).On(func() error {
 		if destination.Address.Family().IsDomain() {
 			if defaultRule != nil || len(h.firewall) > 0 {
 				if strategy := h.resolveStrategy; strategy.HasStrategy() {
@@ -411,6 +422,7 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 		var rawConn stat.Connection
 		var err error
 		if destination.Network == net.Network_UDP {
+			preDialIfaceGen = internet.DialerInterfaceGeneration()
 			rawConn, err = h.parent.StreamSettings.FinalMask.DialUDP(ctx, destination)
 		} else {
 			rawConn, err = h.parent.Transport.Dial(ctx, destination)
@@ -438,11 +450,26 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 	}
 
 	defer conn.Close()
+	// The dialer and final rules have accepted this destination. Only reuse
+	// the local endpoint when both dispatches have the same direct semantics.
+	if destination.Network == net.Network_UDP && ob.FixedUDPRoute != nil && inbound != nil && inbound.TUNScope != nil &&
+		ob.OriginalTarget == destination && destination.Address.Family().IsIP() && !h.usesDialerProxy &&
+		h.config.DestinationOverride == nil && len(h.config.Noises) == 0 {
+		if packet, ok := stat.TryUnwrapStatsConn(conn).(*net.PacketConnWrapper); ok && net.DestinationFromAddr(packet.RemoteAddr()) == destination {
+			if release := h.tunMappings.join(packet, inbound, ob, preDialIfaceGen); release != nil {
+				defer release()
+			}
+		}
+	}
 	errors.LogInfo(ctx, "connection opened to ", destination, ", local endpoint ", conn.LocalAddr(), ", remote endpoint ", conn.RemoteAddr())
 
 	plcy := h.policy()
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, plcy.Timeouts.ConnectionIdle)
+	defer func() {
+		timer.SetTimeout(0)
+		cancel()
+	}()
 
 	requestDone := func() error {
 		defer timer.SetTimeout(plcy.Timeouts.DownlinkOnly)
@@ -749,10 +776,12 @@ func (w *NoisePacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 					int64(n.LengthMax)))
 			}
 			if err != nil {
+				buf.ReleaseMulti(mb)
 				return err
 			}
 			err = w.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(noise)})
 			if err != nil {
+				buf.ReleaseMulti(mb)
 				return err
 			}
 

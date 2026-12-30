@@ -37,19 +37,21 @@ func procyield(cycles uint32)
 type WindowsTun struct {
 	sync.RWMutex
 
-	options  *Config
-	adapter  *wintun.Adapter
-	session  wintun.Session
-	readWait windows.Handle
-	luid     winipcfg.LUID
-	cbr      winipcfg.ChangeCallback
-	cbi      winipcfg.ChangeCallback
-	guard    outboundGuard
-	wfp      windows.Handle
-	resolver *savedResolver
-	skipStop chan struct{}
-	skipDone chan struct{}
-	closed   bool
+	options    *Config
+	adapter    *wintun.Adapter
+	session    wintun.Session
+	readWait   windows.Handle
+	closeEvent windows.Handle
+	readWG     sync.WaitGroup
+	luid       winipcfg.LUID
+	cbr        winipcfg.ChangeCallback
+	cbi        winipcfg.ChangeCallback
+	guard      outboundGuard
+	wfp        windows.Handle
+	resolver   *savedResolver
+	skipStop   chan struct{}
+	skipDone   chan struct{}
+	closed     bool
 }
 
 // WindowsTun implements Tun
@@ -71,12 +73,20 @@ func NewTun(options *Config) (Tun, error) {
 		return nil, err
 	}
 
+	closeEvent, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		session.End()
+		_ = adapter.Close()
+		return nil, err
+	}
+
 	tun := &WindowsTun{
-		options:  options,
-		adapter:  adapter,
-		session:  session,
-		readWait: session.ReadWaitEvent(),
-		luid:     winipcfg.LUID(adapter.LUID()),
+		options:    options,
+		adapter:    adapter,
+		session:    session,
+		readWait:   session.ReadWaitEvent(),
+		closeEvent: closeEvent,
+		luid:       winipcfg.LUID(adapter.LUID()),
 	}
 
 	return tun, nil
@@ -345,7 +355,7 @@ startOver:
 		}
 		// With updater, the dialer controllers bind Xray's own sockets to the
 		// physical interface.
-		if block.systemDNS() && updater != nil {
+		if block.systemDNS() && activeUpdater.Load() != nil {
 			t.resolver = resolveOnOwn()
 		}
 	}
@@ -355,7 +365,7 @@ startOver:
 		}
 	}
 
-	if updater != nil {
+	if activeUpdater.Load() != nil {
 		// Xray's own connections have to stay out of the IP versions routed
 		// to the TUN, which needs Windows to honor the binding to updater's
 		// interface.
@@ -369,7 +379,9 @@ startOver:
 		// Only a registered callback goes into the fields: a nil pointer in
 		// them would not compare equal to nil in Close.
 		cbr, err := winipcfg.RegisterRouteChangeCallback(func(notificationType winipcfg.MibNotificationType, route *winipcfg.MibIPforwardRow2) {
-			updater.Update()
+			if u := activeUpdater.Load(); u != nil {
+				u.Update()
+			}
 			t.guard.check()
 		})
 		if err != nil {
@@ -377,7 +389,9 @@ startOver:
 		}
 		t.cbr = cbr
 		cbi, err := winipcfg.RegisterInterfaceChangeCallback(func(notificationType winipcfg.MibNotificationType, iface *winipcfg.MibIPInterfaceRow) {
-			updater.Update()
+			if u := activeUpdater.Load(); u != nil {
+				u.Update()
+			}
 			t.guard.check()
 		})
 		if err != nil {
@@ -390,11 +404,23 @@ startOver:
 
 func (t *WindowsTun) Close() error {
 	t.Lock()
-	defer t.Unlock()
 	if t.closed {
+		t.Unlock()
 		return nil
 	}
 	t.closed = true
+	if t.closeEvent != 0 {
+		_ = windows.SetEvent(t.closeEvent)
+	} else if t.readWait != 0 {
+		_ = windows.SetEvent(t.readWait)
+	}
+	t.Unlock()
+	// Wait for any ReadPacket call parked in WaitForMultipleObjects to exit
+	// before closing the Wintun session and its readWait event handle.
+	t.readWG.Wait()
+
+	t.Lock()
+	defer t.Unlock()
 
 	if t.cbr != nil {
 		t.cbr.Unregister()
@@ -426,12 +452,14 @@ func (t *WindowsTun) Close() error {
 		flushDNSCache()
 	}
 	if t.session != (wintun.Session{}) {
-		// ReadPacket may be waiting for a packet
-		_ = windows.SetEvent(t.readWait)
 		t.session.End()
 	}
 	if t.adapter != nil {
 		t.adapter.Close()
+	}
+	if t.closeEvent != 0 {
+		_ = windows.CloseHandle(t.closeEvent)
+		t.closeEvent = 0
 	}
 	return nil
 }
@@ -453,7 +481,7 @@ type savedResolver struct {
 func resolveOnOwn() *savedResolver {
 	saved := &savedResolver{net.DefaultResolver.PreferGo, net.DefaultResolver.Dial}
 	dialer := &net.Dialer{Control: func(network, address string, c syscall.RawConn) error {
-		for _, ctl := range internet.Controllers {
+		for _, ctl := range internet.SnapshotControllers() {
 			if err := ctl(network, address, c); err != nil {
 				return err
 			}
@@ -596,6 +624,16 @@ func (t *WindowsTun) WritePacket(header, payload []byte) error {
 
 // ReadPacket implements Tun: it waits until Wintun has a packet and copies it out of the ring
 func (t *WindowsTun) ReadPacket(b []byte) ([]byte, error) {
+	t.RLock()
+	if t.closed {
+		t.RUnlock()
+		return nil, windows.ERROR_HANDLE_EOF
+	}
+	t.readWG.Add(1)
+	t.RUnlock()
+	defer t.readWG.Done()
+
+	waitHandles := []windows.Handle{t.readWait, t.closeEvent}
 	for {
 		t.RLock()
 		if t.closed {
@@ -614,7 +652,11 @@ func (t *WindowsTun) ReadPacket(b []byte) ([]byte, error) {
 			return nil, err
 		}
 		procyield(1)
-		_, _ = windows.WaitForSingleObject(t.readWait, windows.INFINITE)
+		if t.closeEvent != 0 {
+			_, _ = windows.WaitForMultipleObjects(waitHandles, false, windows.INFINITE)
+		} else {
+			_, _ = windows.WaitForSingleObject(t.readWait, windows.INFINITE)
+		}
 	}
 }
 
@@ -741,9 +783,11 @@ func (g *outboundGuard) check() {
 	}
 	var luid winipcfg.LUID
 	var name string
-	if iface := updater.Get(); iface != nil {
-		luid, _ = winipcfg.LUIDFromIndex(uint32(iface.Index))
-		name = iface.Name
+	if u := activeUpdater.Load(); u != nil {
+		if iface := u.Get(); iface != nil {
+			luid, _ = winipcfg.LUIDFromIndex(uint32(iface.Index))
+			name = iface.Name
+		}
 	}
 	if luid != g.luid {
 		g.restoreLocked()

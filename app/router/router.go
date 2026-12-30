@@ -32,10 +32,14 @@ type Router struct {
 // Route is an implementation of routing.Route.
 type Route struct {
 	routing.Context
+	fixedUDPRoute     *byte
 	outboundGroupTags []string
 	outboundTag       string
 	ruleTag           string
 }
+
+// FixedUDPRoute identifies the matched rule only when it names a fixed outbound.
+func (r *Route) FixedUDPRoute() *byte { return r.fixedUDPRoute }
 
 // Init initializes the Router.
 func (r *Router) Init(ctx context.Context, config *Config, d dns.Client, ohm outbound.Manager, observer observatory.Observatory) error {
@@ -78,7 +82,11 @@ func (r *Router) PickRoute(ctx routing.Context) (routing.Route, error) {
 	if rule.Webhook != nil {
 		rule.Webhook.Fire(originalCtx, tag)
 	}
-	return &Route{Context: ctx, outboundTag: tag, ruleTag: rule.RuleTag}, nil
+	route := &Route{Context: ctx, outboundTag: tag, ruleTag: rule.RuleTag}
+	if rule.Balancer == nil {
+		route.fixedUDPRoute = &rule.identity
+	}
+	return route, nil
 }
 
 func (r *Router) AddRule(config *serial.TypedMessage, shouldAppend bool) error {

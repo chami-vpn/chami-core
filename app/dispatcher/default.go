@@ -96,11 +96,12 @@ func (r *cachedReader) Interrupt() {
 
 // DefaultDispatcher is a default implementation of Dispatcher.
 type DefaultDispatcher struct {
-	ohm    outbound.Manager
-	router *router.Router
-	policy *policy.Instance
-	stats  *stats.Instance
-	fdns   dns.FakeDNSEngine
+	defaultRouteID byte
+	ohm            outbound.Manager
+	router         *router.Router
+	policy         *policy.Instance
+	stats          *stats.Instance
+	fdns           dns.FakeDNSEngine
 }
 
 // Init initializes DefaultDispatcher.
@@ -422,6 +423,12 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, 
 	ob := outbounds[len(outbounds)-1]
 
 	var handler outbound.Handler
+	in := session.InboundFromContext(ctx)
+	tunUDP := in != nil && in.TUNScope != nil && in.Name == "tun" && destination.Network == net.Network_UDP
+	// A loopback can re-enter with the same outbound metadata. Its final
+	// rule alone does not describe the entire route.
+	shareMapping := tunUDP && len(outbounds) == 1 && ob.Tag == "" && ob.Name == ""
+	ob.FixedUDPRoute = nil
 
 	routingLink := routing_session.AsRoutingContext(ctx)
 	inTag := routingLink.GetInboundTag()
@@ -443,6 +450,11 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, 
 			outTag := route.GetOutboundTag()
 			if h := d.ohm.GetHandler(outTag); h != nil {
 				isPickRoute = 2
+				if shareMapping {
+					if fixed, ok := route.(interface{ FixedUDPRoute() *byte }); ok {
+						ob.FixedUDPRoute = fixed.FixedUDPRoute()
+					}
+				}
 				if route.GetRuleTag() == "" {
 					errors.LogInfo(ctx, "taking detour [", outTag, "] for [", destination, "]")
 				} else {
@@ -458,6 +470,11 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, 
 		} else {
 			if err != common.ErrNoClue {
 				errors.LogErrorInner(ctx, err, "failed to pick route for ", destination)
+				if tunUDP {
+					common.Close(link.Writer)
+					common.Interrupt(link.Reader)
+					return
+				}
 			}
 			errors.LogInfo(ctx, "default route for ", destination)
 		}
@@ -465,6 +482,9 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, 
 
 	if handler == nil {
 		handler = d.ohm.GetDefaultHandler()
+		if shareMapping {
+			ob.FixedUDPRoute = &d.defaultRouteID
+		}
 	}
 
 	if handler == nil {

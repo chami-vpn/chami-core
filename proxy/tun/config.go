@@ -4,9 +4,11 @@ import (
 	"context"
 	"net"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 type InterfaceUpdater struct {
@@ -17,38 +19,39 @@ type InterfaceUpdater struct {
 	iface     *net.Interface
 }
 
-var updater *InterfaceUpdater
+var activeUpdater atomic.Pointer[InterfaceUpdater]
 
-func (updater *InterfaceUpdater) Get() *net.Interface {
-	updater.Lock()
-	defer updater.Unlock()
+func (u *InterfaceUpdater) Get() *net.Interface {
+	u.Lock()
+	defer u.Unlock()
 
-	return updater.iface
+	return u.iface
 }
 
-func (updater *InterfaceUpdater) Update() {
-	updater.Lock()
-	defer updater.Unlock()
+func (u *InterfaceUpdater) Update() {
+	u.Lock()
+	defer u.Unlock()
 
-	got, err := findOutboundInterface(updater.tunIndex, updater.fixedName)
+	got, err := findOutboundInterface(u.tunIndex, u.fixedName)
 	if err != nil {
 		errors.LogInfoInner(context.Background(), err, "[tun] failed to update interface")
-		updater.iface = nil
-		return
-	}
-
-	if got == nil {
+		got = nil
+	} else if got == nil {
 		errors.LogInfo(context.Background(), "[tun] failed to update interface > got == nil")
-		updater.iface = nil
+	}
+
+	if u.iface == got || (u.iface != nil && got != nil && u.iface.Index == got.Index && u.iface.Name == got.Name) {
 		return
 	}
 
-	if updater.iface != nil && updater.iface.Index == got.Index && updater.iface.Name == got.Name {
-		return
+	// Bracket the interface change with generation bumps so dials racing the switch
+	// always observe preDialGen != postDialGen and never join a mismatched UDP mapping.
+	internet.BumpDialerInterfaceGeneration()
+	u.iface = got
+	internet.BumpDialerInterfaceGeneration()
+	if got != nil {
+		errors.LogInfo(context.Background(), "[tun] update interface ", got.Name, " ", got.Index)
 	}
-
-	updater.iface = got
-	errors.LogInfo(context.Background(), "[tun] update interface ", got.Name, " ", got.Index)
 }
 
 // ParseGUID parses a canonical textual GUID, as in

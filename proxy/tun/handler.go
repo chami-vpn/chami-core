@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 
@@ -30,6 +31,7 @@ type FlowAdmission func(source, destination net.Destination) bool
 
 // Handler is managing object that tie together tun interface, ip stack and dispatch connections to the routing
 type Handler struct {
+	scope byte
 	// Each TUN dispatch inherits the handler lifetime under the instance root.
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -37,13 +39,16 @@ type Handler struct {
 	stack  Stack
 	tun    Tun
 
-	policyManager   *policy.Instance
-	dispatcher      routing.Dispatcher
-	tag             string
-	sniffingRequest session.SniffingRequest
-	uplinkCounter   stats.Counter
-	downlinkCounter stats.Counter
-	flowAdmission   atomic.Pointer[FlowAdmission]
+	policyManager        *policy.Instance
+	dispatcher           routing.Dispatcher
+	tag                  string
+	sniffingRequest      session.SniffingRequest
+	uplinkCounter        stats.Counter
+	downlinkCounter      stats.Counter
+	flowAdmission        atomic.Pointer[FlowAdmission]
+	controllerMu         sync.Mutex
+	ifaceUpdater         *InterfaceUpdater
+	unregisterController func()
 }
 
 // SetFlowAdmission sets the admission callback for incoming flows on this TUN handler.
@@ -112,6 +117,16 @@ func (t *Handler) Start() error {
 		return err
 	}
 
+	var ifaceUpdater *InterfaceUpdater
+	var unregisterController func()
+	cleanupController := func() {
+		if unregisterController != nil {
+			unregisterController()
+			unregisterController = nil
+		}
+		activeUpdater.CompareAndSwap(ifaceUpdater, nil)
+	}
+
 	if t.config.AutoOutboundsInterface != "" {
 		tunIndex, err := tunInterface.Index()
 		if err != nil {
@@ -121,10 +136,11 @@ func (t *Handler) Start() error {
 		if t.config.AutoOutboundsInterface == "auto" {
 			t.config.AutoOutboundsInterface = ""
 		}
-		updater = &InterfaceUpdater{tunIndex: tunIndex, fixedName: t.config.AutoOutboundsInterface}
-		updater.Update()
-		internet.RegisterDialerController(func(network, address string, c syscall.RawConn) error {
-			iface := updater.Get()
+		ifaceUpdater = &InterfaceUpdater{tunIndex: tunIndex, fixedName: t.config.AutoOutboundsInterface}
+		activeUpdater.Store(ifaceUpdater)
+		ifaceUpdater.Update()
+		unregisterController, _ = internet.RegisterDialerControllerWithCleanup(func(network, address string, c syscall.RawConn) error {
+			iface := ifaceUpdater.Get()
 			if iface == nil {
 				errors.LogInfo(context.Background(), "[tun] falied to set interface > iface == nil")
 				return errors.New("iface not found")
@@ -157,12 +173,14 @@ func (t *Handler) Start() error {
 	}
 	tunStack, err := NewStack(t.ctx, tunStackOptions, t)
 	if err != nil {
+		cleanupController()
 		_ = tunInterface.Close()
 		return err
 	}
 
 	err = tunStack.Start()
 	if err != nil {
+		cleanupController()
 		_ = tunStack.Close()
 		_ = tunInterface.Close()
 		return err
@@ -170,6 +188,7 @@ func (t *Handler) Start() error {
 
 	err = tunInterface.Start()
 	if err != nil {
+		cleanupController()
 		_ = tunStack.Close()
 		_ = tunInterface.Close()
 		return err
@@ -181,12 +200,17 @@ func (t *Handler) Start() error {
 		ConfigureSystemDNS(context.Context, string) error
 	}); ok {
 		if err := c.ConfigureSystemDNS(t.ctx, t.tag); err != nil {
+			cleanupController()
 			_ = tunStack.Close()
 			_ = tunInterface.Close()
 			return errors.New("unable to set the system DNS (remove autoSystemDnsToGateway to run without)").Base(err)
 		}
 	}
 
+	t.controllerMu.Lock()
+	t.ifaceUpdater = ifaceUpdater
+	t.unregisterController = unregisterController
+	t.controllerMu.Unlock()
 	t.stack = tunStack
 	t.tun = tunInterface
 
@@ -219,6 +243,9 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 		},
 	}
 
+	if destination.Network == net.Network_UDP {
+		inbound.TUNScope = &t.scope
+	}
 	ctx = session.ContextWithInbound(ctx, &inbound)
 	ctx = session.ContextWithContent(ctx, &session.Content{
 		SniffingRequest: t.sniffingRequest,
@@ -233,8 +260,11 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 	})
 	errors.LogInfo(ctx, "processing from ", source, " to ", destination)
 
-	// both kinds of connection are buf.Reader and buf.Writer, what they carry is counted on the way
-	reader := &buf.TimeoutWrapperReader{Reader: buf.NewReader(conn), Counter: t.uplinkCounter}
+	// WrapLink adds TimeoutWrapperReader once; count uplink here without double-wrapping.
+	var reader buf.Reader = buf.NewReader(conn)
+	if t.uplinkCounter != nil {
+		reader = &tunStatsReader{reader: reader, counter: t.uplinkCounter}
+	}
 	writer := buf.NewWriter(conn)
 	if destination.Network != net.Network_UDP {
 		writer = &TCPWriter{Writer: writer, Counter: t.downlinkCounter}
@@ -251,14 +281,42 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 	}
 }
 
+type tunStatsReader struct {
+	reader  buf.Reader
+	counter stats.Counter
+}
+
+func (r *tunStatsReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	mb, err := r.reader.ReadMultiBuffer()
+	if !mb.IsEmpty() {
+		r.counter.Add(int64(mb.Len()))
+	}
+	return mb, err
+}
+
+func (r *tunStatsReader) Interrupt() {
+	common.Interrupt(r.reader)
+}
+
 // Close implements common.Closable.
 func (t *Handler) Close() error {
-	// cancel first so every dispatch in flight unwinds, then close the stack (resets TCP, ends UDP flows)
-	// and the tun
+	// Cancel first so in-flight dispatches unwind, then close stack and TUN while
+	// outbound controllers are still active (avoiding routing loops during teardown).
 	if t.cancel != nil {
 		t.cancel()
 	}
-	return errors.Combine(common.CloseIfExists(t.stack), common.CloseIfExists(t.tun))
+	err := errors.Combine(common.CloseIfExists(t.stack), common.CloseIfExists(t.tun))
+	t.controllerMu.Lock()
+	unregister := t.unregisterController
+	t.unregisterController = nil
+	u := t.ifaceUpdater
+	t.ifaceUpdater = nil
+	t.controllerMu.Unlock()
+	if unregister != nil {
+		unregister()
+	}
+	activeUpdater.CompareAndSwap(u, nil)
+	return err
 }
 
 // Network implements proxy.Inbound
