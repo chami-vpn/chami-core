@@ -8,16 +8,26 @@ import (
 	"strings"
 	"testing"
 
+	routing_session "github.com/xtls/xray-core/app/router/session"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	lua "github.com/yuin/gopher-lua"
 )
 
-func benchmarkRouteContext(target net.Destination) *Context {
-	ctx := session.ContextWithInbound(context.Background(), &session.Inbound{Tag: "in", Source: net.TCPDestination(net.LocalHostIP, 1234), Local: net.TCPDestination(net.LocalHostIP, 5678)})
-	ctx = session.ContextWithContent(ctx, &session.Content{Protocol: "tls"})
-	return ContextFromSession(session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: target}}))
+func benchmarkRouteContext(target net.Destination) *routing_session.Context {
+	// Use the production context: its IP getters construct a slice per call.
+	// The cached IP slices in luaRouteTestContext would undercount this cost.
+	return &routing_session.Context{
+		Inbound: &session.Inbound{
+			Tag:    "in",
+			Source: net.TCPDestination(net.LocalHostIP, 1234),
+			Local:  net.TCPDestination(net.LocalHostIP, 5678),
+		},
+		Outbound: &session.Outbound{Target: target},
+		Content:  &session.Content{Protocol: "tls"},
+	}
 }
 
 func benchmarkRouteState(b *testing.B, r *Router, script string) *lua.LState {
@@ -142,15 +152,15 @@ func BenchmarkLuaRoute(b *testing.B) {
 	}
 }
 
-func benchmarkPickRoute(r *Router, ctx *Context) (string, string, error) {
+func benchmarkPickRoute(r *Router, ctx routing.Context) (string, string, error) {
 	route, err := r.PickRoute(ctx)
 	if err != nil {
 		return "", "", err
 	}
-	return route.OutboundTag, route.RuleTag, nil
+	return route.GetOutboundTag(), route.GetRuleTag(), nil
 }
 
-func benchmarkRouteFixture(b *testing.B, name string) (*Config, string, *Context, string, string) {
+func benchmarkRouteFixture(b *testing.B, name string) (*Config, string, routing.Context, string, string) {
 	b.Helper()
 	config := new(Config)
 	ctx := benchmarkRouteContext(net.TCPDestination(net.LocalHostIP, 443))
@@ -195,7 +205,7 @@ local geodata = require("xray.geodata")
 			})
 			fmt.Fprintf(&rules, "{geodata.BuildDomainMatcher(%q), %q, %q},\n", "full:"+domain, tag, ruleTag)
 			if i == count-1 {
-				ctx = benchmarkRouteContext(net.TCPDestination(net.DomainAddress(domain), 443))
+				ctx.Outbound.Target = net.TCPDestination(net.DomainAddress(domain), 443)
 				wantTag, wantRule = tag, ruleTag
 			}
 		}

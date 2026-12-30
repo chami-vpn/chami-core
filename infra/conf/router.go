@@ -158,7 +158,6 @@ func parseFieldRule(msg json.RawMessage) (*router.RoutingRule, error) {
 		Attributes map[string]string  `json:"attrs"`
 		LocalIP    *StringList        `json:"localIP"`
 		LocalPort  *PortList          `json:"localPort"`
-		UserLevel  *PortList          `json:"userLevel"`
 		Process    *StringList        `json:"process"`
 		LocalOS    *StringList        `json:"localOS"`
 		Webhook    *WebhookRuleConfig `json:"webhook"`
@@ -252,10 +251,6 @@ func parseFieldRule(msg json.RawMessage) (*router.RoutingRule, error) {
 
 	if rawFieldRule.VlessRoute != nil {
 		rule.VlessRouteList = rawFieldRule.VlessRoute.Build()
-	}
-
-	if rawFieldRule.UserLevel != nil {
-		rule.UserLevelList = rawFieldRule.UserLevel.Build()
 	}
 
 	if rawFieldRule.InboundTag != nil {

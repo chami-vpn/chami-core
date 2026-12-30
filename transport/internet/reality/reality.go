@@ -219,14 +219,13 @@ func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destinati
 		go func() {
 			defer c.Close()
 			var dialOnce sync.Once
-			browser, userAgent := tls.GetBrowser(config.Fingerprint)
 			client := &http.Client{
 				Timeout: 30 * time.Second,
 				CheckRedirect: func(*http.Request, []*http.Request) error {
 					return http.ErrUseLastResponse
 				},
 				Transport: &http2.Transport{
-					Browser: browser,
+					Browser: http2.Chromium,
 					DialTLSContext: func(ctx context.Context, network, addr string, cfg *gotls.Config) (net.Conn, error) {
 						if config.Show {
 							fmt.Printf("REALITY localAddr: %v\tDialTLSContext\n", localAddr)
@@ -270,7 +269,6 @@ func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destinati
 				if req == nil {
 					return
 				}
-				req.Header.Set("User-Agent", userAgent)
 				utils.TryDefaultHeadersWith(req.Header, "nav")
 				if first && config.Show {
 					fmt.Printf("REALITY localAddr: %v\treq.UserAgent(): %v\n", localAddr, req.UserAgent())

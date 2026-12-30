@@ -6,9 +6,9 @@ import (
 
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/router"
+	routing_session "github.com/xtls/xray-core/app/router/session"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 )
 
@@ -81,10 +81,10 @@ func TestTUNDefaultRouteAndFailure(t *testing.T) {
 
 func TestTUNFixedRouteTracksMatchedRule(t *testing.T) {
 	cfg := new(router.Config)
-	for _, level := range []uint32{1, 2} {
+	for _, tag := range []string{"a", "b"} {
 		cfg.Rule = append(cfg.Rule, &router.RoutingRule{
-			UserLevelList: &net.PortList{Range: []*net.PortRange{{From: level, To: level}}},
-			TargetTag:     &router.RoutingRule_Tag{Tag: "direct"},
+			InboundTag: []string{tag},
+			TargetTag:  &router.RoutingRule_Tag{Tag: "direct"},
 		})
 	}
 	r := new(router.Router)
@@ -94,18 +94,20 @@ func TestTUNFixedRouteTracksMatchedRule(t *testing.T) {
 	defer r.Close()
 
 	// Matching the same outbound tag does not make two routing rules equivalent.
-	fixed := func(level uint32) *byte {
+	fixed := func(tag string) *byte {
 		t.Helper()
-		in := &session.Inbound{Name: "tun", User: &protocol.MemoryUser{Level: level}}
+		in := &session.Inbound{Name: "tun", Tag: tag}
 		ctx := session.ContextWithInbound(t.Context(), in)
-		route, err := r.PickRoute(router.ContextFromSession(ctx))
-		if err != nil || route.OutboundTag != "direct" || route.FixedUDPRoute() == nil {
-			t.Fatalf("level %d: route=%v err=%v", level, route, err)
+		ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: net.UDPDestination(net.LocalHostIP, 4242)}})
+		route, err := r.PickRoute(routing_session.AsRoutingContext(ctx))
+		matched, ok := route.(*router.Route)
+		if err != nil || !ok || matched.GetOutboundTag() != "direct" || matched.FixedUDPRoute() == nil {
+			t.Fatalf("inbound %s: route=%v err=%v", tag, route, err)
 		}
-		return route.FixedUDPRoute()
+		return matched.FixedUDPRoute()
 	}
-	first := fixed(1)
-	if first != fixed(1) || first == fixed(2) {
+	first := fixed("a")
+	if first != fixed("a") || first == fixed("b") {
 		t.Fatal("fixed UDP mapping identity must be stable per rule")
 	}
 }

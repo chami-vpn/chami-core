@@ -10,6 +10,7 @@ import (
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/router"
+	routing_session "github.com/xtls/xray-core/app/router/session"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -234,8 +235,7 @@ func (d *DefaultDispatcher) shouldOverride(ctx context.Context, result SniffResu
 		if strings.HasPrefix(protocolString, p) || strings.HasPrefix(p, protocolString) {
 			return true
 		}
-		if fkr0, ok := d.fdns.(dns.FakeDNSEngineRev0); ok && protocolString != "bittorrent" &&
-			(p == "fakedns" || p == "fakedns+others") &&
+		if fkr0, ok := d.fdns.(dns.FakeDNSEngineRev0); ok && protocolString != "bittorrent" && p == "fakedns" &&
 			fkr0.IsIPInIPPool(destination.Address) {
 			errors.LogInfo(ctx, "Using sniffer ", protocolString, " since the fake DNS missed")
 			return true
@@ -430,8 +430,8 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, 
 	shareMapping := tunUDP && len(outbounds) == 1 && ob.Tag == "" && ob.Name == ""
 	ob.FixedUDPRoute = nil
 
-	routingLink := router.ContextFromSession(ctx)
-	inTag := routingLink.InboundTag
+	routingLink := routing_session.AsRoutingContext(ctx)
+	inTag := routingLink.GetInboundTag()
 	isPickRoute := 0
 	if forcedOutboundTag := session.GetForcedOutboundTagFromContext(ctx); forcedOutboundTag != "" {
 		ctx = session.SetForcedOutboundTagToContext(ctx, "")
@@ -447,16 +447,18 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, 
 		}
 	} else if d.router != nil {
 		if route, err := d.router.PickRoute(routingLink); err == nil {
-			outTag := route.OutboundTag
+			outTag := route.GetOutboundTag()
 			if h := d.ohm.GetHandler(outTag); h != nil {
 				isPickRoute = 2
 				if shareMapping {
-					ob.FixedUDPRoute = route.FixedUDPRoute()
+					if fixed, ok := route.(interface{ FixedUDPRoute() *byte }); ok {
+						ob.FixedUDPRoute = fixed.FixedUDPRoute()
+					}
 				}
-				if route.RuleTag == "" {
+				if route.GetRuleTag() == "" {
 					errors.LogInfo(ctx, "taking detour [", outTag, "] for [", destination, "]")
 				} else {
-					errors.LogInfo(ctx, "Hit route rule: [", route.RuleTag, "] so taking detour [", outTag, "] for [", destination, "]")
+					errors.LogInfo(ctx, "Hit route rule: [", route.GetRuleTag(), "] so taking detour [", outTag, "] for [", destination, "]")
 				}
 				handler = h
 			} else {

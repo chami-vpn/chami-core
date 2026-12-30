@@ -12,6 +12,10 @@
 
 **ChaMi Core** is a cross-platform fork of [Xray-core](https://github.com/XTLS/Xray-core). Embed it in a Go application or build the standalone CLI. The fork stays close to upstream and includes fixes for per-destination UDP routing, DNS and connection recovery.
 
+**The development branch** builds on stable [Xray-core v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) (`cb0b20ee`). With each new stable release, we [retest our patches](CONTRIBUTING.md#обновление-базы-xray) and keep those required by clients or by reproducible core tests.
+
+The release notes below describe the published version. This branch uses the routing interfaces and HTTP/2 settings from the official release. Later Xray additions such as the `userLevel` routing condition and separate Firefox and Safari HTTP/2 profiles are outside this baseline.
+
 ## [ChaMi Core v26.12.28](https://github.com/chami-vpn/chami-core/releases/tag/v26.12.28) · 28 December 2026
 
 - **VLESS Vision** releases pending UDP reads on cancellation or close, including after a UDP/443 rejection.

@@ -118,6 +118,8 @@ func newServer(dest net.Destination, u *url.URL, dispatcher routing.Dispatcher, 
 	return nil, errors.New("No available name server could be created from ", dest)
 }
 
+const defaultQueryTimeout = 4 * time.Second
+
 // NewClient creates a DNS client managing a name server with client IP, domain rules and expected IPs.
 func NewClient(
 	ctx context.Context,
@@ -171,7 +173,7 @@ func NewClient(
 		}
 	}
 
-	timeoutMs := 4000 * time.Millisecond
+	timeoutMs := defaultQueryTimeout
 	if ns.TimeoutMs > 0 {
 		timeoutMs = time.Duration(ns.TimeoutMs) * time.Millisecond
 	}

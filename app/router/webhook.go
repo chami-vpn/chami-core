@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	routing_session "github.com/xtls/xray-core/app/router/session"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/utils"
 )
@@ -42,8 +44,9 @@ type WebhookNotifier struct {
 	client        *http.Client
 	seen          sync.Map
 	lastSweep     atomic.Int64
-	mu            sync.RWMutex
+	done          chan struct{}
 	wg            sync.WaitGroup
+	closeOnce     sync.Once
 }
 
 func NewWebhookNotifier(ctx context.Context, cfg *WebhookConfig) (*WebhookNotifier, error) {
@@ -61,6 +64,7 @@ func NewWebhookNotifier(ctx context.Context, cfg *WebhookConfig) (*WebhookNotifi
 		client: &http.Client{
 			Timeout: 5 * time.Second,
 		},
+		done: make(chan struct{}),
 	}
 
 	if socketPath != "" {
@@ -83,7 +87,7 @@ func NewWebhookNotifier(ctx context.Context, cfg *WebhookConfig) (*WebhookNotifi
 	return h, nil
 }
 
-func (h *WebhookNotifier) Fire(ctx *Context, outboundTag string) {
+func (h *WebhookNotifier) Fire(ctx routing.Context, outboundTag string) {
 	ev := buildEvent(ctx, outboundTag)
 
 	email := ""
@@ -94,62 +98,69 @@ func (h *WebhookNotifier) Fire(ctx *Context, outboundTag string) {
 		return
 	}
 
-	// Serialize registration with cancellation so Wait cannot race the first Go.
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	if h.ctx.Err() == nil {
-		h.wg.Go(func() { h.post(ev) })
+	h.wg.Add(1)
+	select {
+	case <-h.done:
+		h.wg.Done()
+		return
+	default:
 	}
+	go func() {
+		defer h.wg.Done()
+		h.post(ev)
+	}()
 }
 
-func buildEvent(ctx *Context, outboundTag string) *event {
+func buildEvent(ctx routing.Context, outboundTag string) *event {
 	ev := &event{
 		Timestamp:   time.Now().Unix(),
 		OutboundTag: ptr(outboundTag),
-		InboundTag:  ptr(ctx.InboundTag),
-		Protocol:    ptr(ctx.Protocol),
-		Network:     ptr(ctx.Network.SystemString()),
+		InboundTag:  ptr(ctx.GetInboundTag()),
+		Protocol:    ptr(ctx.GetProtocol()),
+		Network:     ptr(ctx.GetNetwork().SystemString()),
 	}
 
-	if user := ctx.User; user != "" {
+	if user := ctx.GetUser(); user != "" {
 		ev.Email = ptr(user)
 	}
 
 	if srcIPs := ctx.GetSourceIPs(); len(srcIPs) > 0 {
-		srcPort := ctx.SourcePort
+		srcPort := ctx.GetSourcePort()
 		ev.Source = ptr(net.JoinHostPort(srcIPs[0].String(), srcPort.String()))
 	}
 
-	targetPort := ctx.TargetPort
-	if domain := ctx.TargetDomain; domain != "" {
+	targetPort := ctx.GetTargetPort()
+	if domain := ctx.GetTargetDomain(); domain != "" {
 		ev.Destination = ptr(net.JoinHostPort(domain, targetPort.String()))
 	} else if targetIPs := ctx.GetTargetIPs(); len(targetIPs) > 0 {
 		ev.Destination = ptr(net.JoinHostPort(targetIPs[0].String(), targetPort.String()))
 	}
 
 	if localIPs := ctx.GetLocalIPs(); len(localIPs) > 0 {
-		localPort := ctx.LocalPort
+		localPort := ctx.GetLocalPort()
 		ev.InboundLocal = ptr(net.JoinHostPort(localIPs[0].String(), localPort.String()))
 	}
 
-	enrichFromSession(ev, ctx)
+	if sctx, ok := ctx.(*routing_session.Context); ok {
+		enrichFromSession(ev, sctx)
+	}
 
 	return ev
 }
 
-func enrichFromSession(ev *event, sctx *Context) {
-	if in := sctx.inbound; in != nil {
-		ev.InboundName = ptr(in.Name)
-		if in.User != nil {
-			ev.Level = ptr(in.User.Level)
+func enrichFromSession(ev *event, sctx *routing_session.Context) {
+	if sctx.Inbound != nil {
+		ev.InboundName = ptr(sctx.Inbound.Name)
+		if sctx.Inbound.User != nil {
+			ev.Level = ptr(sctx.Inbound.User.Level)
 		}
 	}
-	if sctx.outbound != nil {
-		if sctx.outbound.OriginalTarget.Address != nil {
-			ev.OriginalTarget = ptr(sctx.outbound.OriginalTarget.String())
+	if sctx.Outbound != nil {
+		if sctx.Outbound.OriginalTarget.Address != nil {
+			ev.OriginalTarget = ptr(sctx.Outbound.OriginalTarget.String())
 		}
-		if sctx.outbound.RouteTarget.Address != nil {
-			ev.RouteTarget = ptr(sctx.outbound.RouteTarget.String())
+		if sctx.Outbound.RouteTarget.Address != nil {
+			ev.RouteTarget = ptr(sctx.Outbound.RouteTarget.String())
 		}
 	}
 }
@@ -220,9 +231,10 @@ func (h *WebhookNotifier) maybeSweep(now time.Time, ttl time.Duration) {
 
 // Only need to call if the Notifier is really used, otherwise GC can clean it
 func (h *WebhookNotifier) Close() error {
-	h.mu.Lock()
-	h.cancel()
-	h.mu.Unlock()
+	h.closeOnce.Do(func() {
+		h.cancel()
+		close(h.done)
+	})
 	h.wg.Wait()
 	h.client.CloseIdleConnections()
 	return nil

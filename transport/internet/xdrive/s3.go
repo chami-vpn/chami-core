@@ -494,17 +494,15 @@ func (s *s3Storage) List(ctx context.Context, prefix string) ([]Entry, error) {
 	return entries, err
 }
 
-func (s *s3Storage) deleteObject(ctx context.Context, key string) (mayBeNonEmpty bool, err error) {
+func (s *s3Storage) deleteObject(ctx context.Context, key string) error {
 	status, payload, err := s.do(ctx, http.MethodDelete, key, nil, nil)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if status != http.StatusNoContent && status != http.StatusOK && !s3Missing(status, payload) {
-		mayBeNonEmpty = status == http.StatusPreconditionFailed ||
-			status == http.StatusConflict && s3ErrorCode(payload) == "DirectoryNotEmpty"
-		return mayBeNonEmpty, s3ResponseError("DELETE", status, payload)
+		return s3ResponseError("DELETE", status, payload)
 	}
-	return false, nil
+	return nil
 }
 
 // The trailing "/" prevents deleting streams/abcd when removing streams/abc.
@@ -515,12 +513,10 @@ func (s *s3Storage) Delete(ctx context.Context, name string) error {
 	}
 	session, ok := strings.CutPrefix(name, streamsDir+"/")
 	if !ok || strings.Contains(session, "/") {
-		_, err := s.deleteObject(ctx, key)
-		return err
+		return s.deleteObject(ctx, key)
 	}
-	prefix := key + "/"
 	keys := []string{key}
-	if err := s.list(ctx, prefix, "", func(page *s3ListPage) error {
+	if err := s.list(ctx, key+"/", "", func(page *s3ListPage) error {
 		for _, item := range page.Contents {
 			keys = append(keys, item.Key)
 		}
@@ -530,22 +526,8 @@ func (s *s3Storage) Delete(ctx context.Context, name string) error {
 	}
 	// A directory key is a prefix of its children, even across list pages.
 	slices.Sort(keys)
-	for _, target := range slices.Backward(keys) {
-		mayBeNonEmpty, err := s.deleteObject(ctx, target)
-		if mayBeNonEmpty && (target == key || target == prefix) {
-			// Some stores omit implicit directories from the flat listing.
-			for _, dir := range [...]string{uplinkDir, downlinkDir} {
-				dirKey := prefix + dir + "/"
-				if _, listed := slices.BinarySearch(keys, dirKey); listed {
-					continue
-				}
-				if _, err := s.deleteObject(ctx, dirKey); err != nil {
-					return err
-				}
-			}
-			_, err = s.deleteObject(ctx, target)
-		}
-		if err != nil {
+	for _, key := range slices.Backward(keys) {
+		if err := s.deleteObject(ctx, key); err != nil {
 			return err
 		}
 	}

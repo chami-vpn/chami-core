@@ -54,9 +54,6 @@ func FirefoxVersion() int {
 
 func SafariVersion() string {
 	var anchoredTime time.Time = time.Now()
-	if released := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC); anchoredTime.Before(released) {
-		anchoredTime = released // A device without a clock starts in the past
-	}
 	var releaseYear int = anchoredTime.Year()
 	var splitPoint time.Time = time.Date(releaseYear, 9, 23, 0, 0, 0, 0, time.UTC)
 	delayedDays := int(math.Floor(math.Pow(globalRng.Float64(), 3) * 75))
@@ -178,7 +175,8 @@ func applyMasqueradedHeaders(header http.Header, browser string, variant string)
 		header.Set("Accept-Language", "en-US,en;q=0.9")
 	case "firefox":
 		header.Set("User-Agent", FirefoxUA)
-		header.Set("Accept-Language", "en-US,en;q=0.9")
+		header["DNT"] = []string{"1"}
+		header.Set("Accept-Language", "en-US,en;q=0.5")
 	case "safari":
 		header.Set("User-Agent", SafariUA)
 		header.Set("Accept-Language", "en-US,en;q=0.9")
@@ -199,6 +197,7 @@ func applyMasqueradedHeaders(header http.Header, browser string, variant string)
 				header.Set("Cache-Control", "max-age=0")
 			}
 		}
+		header.Set("Upgrade-Insecure-Requests", "1")
 		if header.Get("Accept") == "" {
 			switch browser {
 			case "chrome", "edge":
@@ -209,9 +208,10 @@ func applyMasqueradedHeaders(header http.Header, browser string, variant string)
 		}
 		header.Set("Sec-Fetch-Site", "none")
 		header.Set("Sec-Fetch-Mode", "navigate")
-		if browser != "safari" {
+		switch browser {
+		case "safari":
+		default:
 			header.Set("Sec-Fetch-User", "?1")
-			header.Set("Upgrade-Insecure-Requests", "1")
 		}
 		header.Set("Sec-Fetch-Dest", "document")
 		header.Set("Priority", "u=0, i")
@@ -242,6 +242,8 @@ func applyMasqueradedHeaders(header http.Header, browser string, variant string)
 			switch browser {
 			case "chrome", "edge":
 				header.Set("Priority", "u=1, i")
+			case "firefox":
+				header.Set("Priority", "u=4")
 			case "safari":
 				header.Set("Priority", "u=3, i")
 			}

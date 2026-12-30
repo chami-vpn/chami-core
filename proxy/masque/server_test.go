@@ -255,15 +255,6 @@ func TestServerSlowTunnelDoesNotBlockOthers(t *testing.T) {
 	require.Equal(t, [][]byte{toB}, bConn.packets())
 }
 
-func TestServerReleasesQueuedPacketsOnClose(t *testing.T) {
-	tunnel := newServerTunnel(nil, nil)
-	for range 4 {
-		require.True(t, tunnel.send(buf.New()))
-	}
-	tunnel.close()
-	require.Empty(t, tunnel.queue)
-}
-
 func TestServerClosesTunnelConnections(t *testing.T) {
 	s, _ := newTestServer(t)
 	a, _ := addTunnel(t, s)

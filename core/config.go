@@ -62,30 +62,20 @@ var ConfigLoaders = map[string]*ConfigFormat{
 	},
 }
 
-func configSources(formatName string, args cmdarg.Arg) []*ConfigSource {
-	files := make([]*ConfigSource, len(args))
-	for i, file := range args {
-		format := formatName
-		if format == "auto" {
-			format = "json"
-			if file != "stdin:" {
-				format = GetFormat(file)
-			}
-		}
-		files[i] = &ConfigSource{Name: file, Format: format}
-	}
-	return files
-}
-
 func GetMergedConfig(args cmdarg.Arg) (string, error) {
-	return GetMergedConfigWithFormat("auto", args)
-}
+	var files []*ConfigSource
+	supported := []string{"json", "yaml", "toml"}
+	for _, file := range args {
+		format := "json"
+		if file != "stdin:" {
+			format = GetFormat(file)
+		}
 
-func GetMergedConfigWithFormat(formatName string, args cmdarg.Arg) (string, error) {
-	files := configSources(formatName, args)
-	for _, file := range files {
-		if serial.ReaderDecoderByFormat[file.Format] == nil {
-			return "", errors.New("unsupported config format for merging: ", file.Name)
+		if slices.Contains(supported, format) {
+			files = append(files, &ConfigSource{
+				Name:   file,
+				Format: format,
+			})
 		}
 	}
 	return ConfigMergedFormFiles(files)
@@ -116,16 +106,40 @@ func GetFormat(filename string) string {
 func LoadConfig(formatName string, input interface{}) (*Config, error) {
 	switch v := input.(type) {
 	case cmdarg.Arg:
-		files := configSources(formatName, v)
-		for _, file := range files {
-			switch file.Format {
-			case "":
-				return nil, errors.New("Failed to get format of ", file.Name)
-			case "protobuf":
-				if len(files) != 1 {
-					return nil, errors.New("Only one protobuf config file is allowed")
+		files := make([]*ConfigSource, len(v))
+		hasProtobuf := false
+		for i, file := range v {
+			var f string
+
+			if formatName == "auto" {
+				if file != "stdin:" {
+					f = GetFormat(file)
+				} else {
+					f = "json"
 				}
+			} else {
+				f = formatName
+			}
+
+			if f == "" {
+				return nil, errors.New("Failed to get format of ", file)
+			}
+
+			if f == "protobuf" {
+				hasProtobuf = true
+			}
+			files[i] = &ConfigSource{
+				Name:   file,
+				Format: f,
+			}
+		}
+
+		// only one protobuf config file is allowed
+		if hasProtobuf {
+			if len(v) == 1 {
 				return ConfigLoaders["protobuf"].Loader(v)
+			} else {
+				return nil, errors.New("Only one protobuf config file is allowed")
 			}
 		}
 

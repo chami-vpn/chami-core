@@ -75,10 +75,10 @@ func newServerTunnel(conn stat.Connection, user *protocol.MemoryUser) *serverTun
 }
 
 func (t *serverTunnel) send(b *buf.Buffer) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.conns == nil {
+	select {
+	case <-t.done:
 		return false
+	default:
 	}
 	select {
 	case t.queue <- b:
@@ -112,15 +112,6 @@ func (t *serverTunnel) close() {
 		close(t.done)
 	}
 	t.mu.Unlock()
-	for {
-		select {
-		case b := <-t.queue:
-			b.Release()
-		default:
-			goto drained
-		}
-	}
-drained:
 	for conn := range conns {
 		conn.Close()
 	}
@@ -541,7 +532,7 @@ func (s *Server) HandleConnection(conn net.Conn, dest net.Destination) {
 		writer = &xtun.TCPWriter{Writer: writer}
 	}
 	link := &buf.Link{
-		Reader: buf.NewReader(conn),
+		Reader: &buf.TimeoutWrapperReader{Reader: buf.NewReader(conn)},
 		Writer: writer,
 	}
 	if err := s.dispatcher.DispatchLink(ctx, dest, link); err != nil {

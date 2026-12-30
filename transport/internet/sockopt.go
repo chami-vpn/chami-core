@@ -36,12 +36,7 @@ func OriginalDestination(conn stat.Connection, sockopt *SocketConfig) (net.Desti
 			case interface{ Raw() net.Conn }:
 				conn = wrapped.Raw()
 			default:
-				dest, err := GetOriginalDestination(conn)
-				// not actually redirected
-				if err == nil && dest.IsValid() && dest == net.DestinationFromAddr(conn.LocalAddr()) {
-					return net.Destination{}, nil
-				}
-				return dest, err
+				return GetOriginalDestination(conn)
 			}
 		}
 	case SocketConfig_TProxy:
