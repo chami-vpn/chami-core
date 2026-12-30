@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/platform"
@@ -17,8 +18,27 @@ var NewFileReader FileReaderFunc = func(path string) (io.ReadCloser, error) {
 	return os.Open(path)
 }
 
+var customFileReader atomic.Pointer[FileReaderFunc]
+
+// SetFileReader atomically installs a custom file reader without racing against
+// concurrent OpenAsset or ReadFile calls.
+func SetFileReader(fn FileReaderFunc) {
+	if fn == nil {
+		customFileReader.Store(nil)
+		return
+	}
+	customFileReader.Store(&fn)
+}
+
+func currentFileReader() FileReaderFunc {
+	if fn := customFileReader.Load(); fn != nil && *fn != nil {
+		return *fn
+	}
+	return NewFileReader
+}
+
 func ReadFile(path string) ([]byte, error) {
-	reader, err := NewFileReader(path)
+	reader, err := currentFileReader()(path)
 	if err != nil {
 		return nil, err
 	}
@@ -32,7 +52,7 @@ func OpenAsset(file string) (io.ReadCloser, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	r, err := NewFileReader(path)
+	r, err := currentFileReader()(path)
 	return r, info.Size(), err
 }
 
@@ -57,14 +77,51 @@ func getAssetFileLocation(file string) (string, os.FileInfo, error) {
 	if !info.Mode().IsRegular() {
 		return "", nil, errors.New("asset is not a regular file")
 	}
+	depth := len(strings.Split(filepath.ToSlash(filepath.Clean(local)), "/"))
+	root := path
+	for range depth {
+		root = filepath.Dir(root)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", nil, err
+	}
+	resolvedPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", nil, err
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolvedPath)
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		return "", nil, errors.New("asset symlink escapes asset directory")
+	}
 	return path, info, nil
 }
 
 func ReadCert(file string) ([]byte, error) {
-	if filepath.IsAbs(file) {
-		return ReadFile(file)
+	path := file
+	if !filepath.IsAbs(file) {
+		path = platform.GetCertLocation(file)
 	}
-	return ReadFile(platform.GetCertLocation(file))
+	if fn := customFileReader.Load(); fn == nil || *fn == nil {
+		if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+			return nil, errors.New("certificate path is not a regular file")
+		}
+	}
+	reader, err := currentFileReader()(path)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+
+	const maxCertBytes = 16 << 20 // 16 MiB
+	data, err := io.ReadAll(io.LimitReader(reader, maxCertBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxCertBytes {
+		return nil, errors.New("certificate file exceeds maximum size")
+	}
+	return data, nil
 }
 
 // ResolveLuaFile finds a local .lua script and returns its absolute path.

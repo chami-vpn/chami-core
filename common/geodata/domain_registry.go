@@ -72,6 +72,29 @@ func newDomainRegistry() *DomainRegistry {
 
 var DomainReg = newDomainRegistry()
 
+// ValidateDomainRules verifies that rules load cleanly without registering them in DomainReg.
+func ValidateDomainRules(rules []*DomainRule) error {
+	for _, r := range rules {
+		if r == nil {
+			return errors.New("nil domain rule")
+		}
+		switch v := r.Value.(type) {
+		case *DomainRule_Custom:
+			if v.Custom == nil {
+				return errors.New("empty custom domain rule")
+			}
+		case *DomainRule_Geosite:
+			if v.Geosite == nil {
+				return errors.New("empty geosite rule")
+			}
+		default:
+			return errors.New("unknown domain rule type")
+		}
+	}
+	_, err := newDomainMatcherFactory().BuildMatcher(rules)
+	return err
+}
+
 type domainMatcherState struct {
 	matcher DomainMatcher
 }

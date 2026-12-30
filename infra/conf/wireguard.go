@@ -27,6 +27,9 @@ type WireGuardPeerConfig struct {
 }
 
 func (c *WireGuardPeerConfig) Build() (*wireguard.PeerConfig, error) {
+	if c == nil {
+		return nil, errors.New("nil WireGuard peer config")
+	}
 	var err error
 	config := new(wireguard.PeerConfig)
 

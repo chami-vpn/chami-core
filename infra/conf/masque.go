@@ -58,6 +58,9 @@ func (c *MasqueServerConfig) Build() (proto.Message, error) {
 	}
 	emails := make(map[string]bool)
 	for _, user := range c.Users {
+		if user == nil {
+			return nil, errors.New("MASQUE: nil user config")
+		}
 		if user.Email == "" {
 			return nil, errors.New(`MASQUE: "email" is empty`)
 		}

@@ -288,12 +288,24 @@ func (h *Handler) ProxySettings() *serial.TypedMessage {
 }
 
 func ParseRandomIP(addr net.Address, prefix string) net.Address {
-	_, ipnet, _ := net.ParseCIDR(addr.IP().String() + "/" + prefix)
+	if addr == nil || !addr.Family().IsIP() {
+		return addr
+	}
+	_, ipnet, err := net.ParseCIDR(addr.IP().String() + "/" + prefix)
+	if err != nil || ipnet == nil {
+		return addr
+	}
 
 	ones, bits := ipnet.Mask.Size()
+	if bits == 0 || ones < 0 || ones > bits {
+		return addr
+	}
 	subnetSize := new(big.Int).Lsh(big.NewInt(1), uint(bits-ones))
 
-	rnd, _ := rand.Int(rand.Reader, subnetSize)
+	rnd, err := rand.Int(rand.Reader, subnetSize)
+	if err != nil {
+		return addr
+	}
 
 	startInt := new(big.Int).SetBytes(ipnet.IP)
 	rndInt := new(big.Int).Add(startInt, rnd)

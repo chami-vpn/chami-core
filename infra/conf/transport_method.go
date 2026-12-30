@@ -15,12 +15,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/platform/filesystem"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/utils"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/grpc"
 	"github.com/xtls/xray-core/transport/internet/headers/http"
 	"github.com/xtls/xray-core/transport/internet/headers/noop"
@@ -419,18 +417,27 @@ func (c *SplitHTTPConfig) Build() (proto.Message, error) {
 		if predefined, ok := splithttp.PredefinedTable[c.SessionIDTable]; ok {
 			c.SessionIDTable = predefined
 		}
-		room := roomSize(len(c.SessionIDTable), c.SessionIDLength.From, c.SessionIDLength.To)
-		// 2.1B possiblities should be enough
-		if room.Cmp(big.NewInt(2<<30)) < 0 {
-			return nil, errors.New("sessionIDTable or sessionIDLength is too small")
-		}
 		if c.SessionIDLength.From <= 0 {
 			return nil, errors.New("sessionIDLength.from must be greater than 0")
+		}
+		if c.SessionIDLength.To < c.SessionIDLength.From {
+			return nil, errors.New("sessionIDLength.to must be greater than or equal to sessionIDLength.from")
+		}
+		const maxSessionIDLength = 256
+		if c.SessionIDLength.To > maxSessionIDLength {
+			return nil, errors.New("sessionIDLength.to must not exceed ", maxSessionIDLength)
 		}
 		for i := 0; i < len(c.SessionIDTable); i++ {
 			if c.SessionIDTable[i] >= 0x80 {
 				return nil, errors.New("sessionIDTable must contain only ASCII characters")
 			}
+		}
+		// With at least two symbols, length 31 alone already gives 2^31 choices.
+		const minSessionIDBits = 31
+		size := len(c.SessionIDTable)
+		if size < 2 || (c.SessionIDLength.To < minSessionIDBits &&
+			roomSize(size, c.SessionIDLength.From, c.SessionIDLength.To).Cmp(big.NewInt(1<<minSessionIDBits)) < 0) {
+			return nil, errors.New("sessionIDTable or sessionIDLength is too small")
 		}
 	}
 
@@ -514,9 +521,15 @@ func (c *SplitHTTPConfig) Build() (proto.Message, error) {
 		if c.Mode == "stream-one" {
 			return nil, errors.New(`Can not use "downloadSettings" in "stream-one" mode.`)
 		}
+		if c.DownloadSettings.Address == nil {
+			return nil, errors.New(`"downloadSettings" requires "address".`)
+		}
 		var err error
 		if config.DownloadSettings, err = c.DownloadSettings.Build(); err != nil {
 			return nil, errors.New(`Failed to build "downloadSettings".`).Base(err)
+		}
+		if config.DownloadSettings.ProtocolName != "xhttp" {
+			return nil, errors.New(`"downloadSettings" must use "xhttp" network, got: `, config.DownloadSettings.ProtocolName)
 		}
 	}
 
@@ -548,7 +561,7 @@ type KCPConfig struct {
 
 // Build implements Buildable.
 func (c *KCPConfig) Build() (proto.Message, error) {
-	config := common.Must2(internet.CreateTransportConfig(kcp.ProtocolName)).(*kcp.Config)
+	config := kcp.NewConfig().(*kcp.Config)
 
 	if c.Mtu != nil {
 		config.Mtu = *c.Mtu
@@ -634,8 +647,9 @@ func (c *WebSocketConfig) Build() (proto.Message, error) {
 	var ed uint32
 	if u, err := url.Parse(path); err == nil {
 		if q := u.Query(); q.Get("ed") != "" {
-			Ed, _ := strconv.Atoi(q.Get("ed"))
-			ed = uint32(Ed)
+			if Ed, err := strconv.Atoi(q.Get("ed")); err == nil && Ed > 0 {
+				ed = uint32(Ed)
+			}
 			q.Del("ed")
 			u.RawQuery = q.Encode()
 			path = u.String()
@@ -675,8 +689,9 @@ func (c *HttpUpgradeConfig) Build() (proto.Message, error) {
 	var ed uint32
 	if u, err := url.Parse(path); err == nil {
 		if q := u.Query(); q.Get("ed") != "" {
-			Ed, _ := strconv.Atoi(q.Get("ed"))
-			ed = uint32(Ed)
+			if Ed, err := strconv.Atoi(q.Get("ed")); err == nil && Ed > 0 {
+				ed = uint32(Ed)
+			}
 			q.Del("ed")
 			u.RawQuery = q.Encode()
 			path = u.String()

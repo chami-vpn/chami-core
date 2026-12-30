@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
 
@@ -316,11 +315,11 @@ func (c *FragmentMask) Build() (proto.Message, error) {
 		if err != nil {
 			return nil, errors.New("Invalid PacketsFrom").Base(err)
 		}
+		if from <= 0 || to < from {
+			return nil, errors.New("PacketsFrom/PacketsTo must be positive and ordered")
+		}
 		config.PacketsFrom = int64(from)
 		config.PacketsTo = int64(to)
-		if config.PacketsFrom == 0 {
-			return nil, errors.New("PacketsFrom can't be 0")
-		}
 	}
 
 	if len(c.Lengths) > 0 {
@@ -333,20 +332,34 @@ func (c *FragmentMask) Build() (proto.Message, error) {
 		config.LengthsMax = append(config.LengthsMax, int64(c.Length.To))
 	}
 
-	if config.LengthsMin[len(config.LengthsMin)-1] == 0 {
-		return nil, errors.New("last lengths entry min can't be 0")
+	for i := range config.LengthsMin {
+		if config.LengthsMin[i] < 0 || config.LengthsMax[i] < config.LengthsMin[i] {
+			return nil, errors.New("fragment lengths must be non-negative")
+		}
+	}
+	if config.LengthsMin[len(config.LengthsMin)-1] <= 0 {
+		return nil, errors.New("last lengths entry min must be positive")
 	}
 
 	if len(c.Delays) > 0 {
 		for _, r := range c.Delays {
+			if r.From < 0 || r.To < r.From {
+				return nil, errors.New("fragment delays can't be negative")
+			}
 			config.DelaysMin = append(config.DelaysMin, int64(r.From))
 			config.DelaysMax = append(config.DelaysMax, int64(r.To))
 		}
 	} else {
+		if c.Delay.From < 0 || c.Delay.To < c.Delay.From {
+			return nil, errors.New("fragment delay can't be negative")
+		}
 		config.DelaysMin = append(config.DelaysMin, int64(c.Delay.From))
 		config.DelaysMax = append(config.DelaysMax, int64(c.Delay.To))
 	}
 
+	if c.MaxSplit.From < 0 || c.MaxSplit.To < c.MaxSplit.From {
+		return nil, errors.New("fragment maxSplit can't be negative")
+	}
 	config.MaxSplitMin = int64(c.MaxSplit.From)
 	config.MaxSplitMax = int64(c.MaxSplit.To)
 
@@ -368,6 +381,9 @@ type NoiseMask struct {
 }
 
 func (c *NoiseMask) Build() (proto.Message, error) {
+	if c.Reset.From < 0 || c.Reset.To < c.Reset.From {
+		return nil, errors.New("noise reset can't be negative")
+	}
 	if c.Script != "" {
 		if len(c.Noise) > 0 {
 			return nil, errors.New(`"script" and "noise" can't be used together`)
@@ -384,6 +400,12 @@ func (c *NoiseMask) Build() (proto.Message, error) {
 
 	noiseSlice := make([]*noise.Item, 0, len(c.Noise))
 	for _, item := range c.Noise {
+		if item.Rand.From < 0 || item.Rand.To > 65536 {
+			return nil, errors.New("noise rand length must be between 0 and 65536")
+		}
+		if item.Delay.From < 0 || item.Delay.To < item.Delay.From {
+			return nil, errors.New("noise delay can't be negative")
+		}
 		if len(item.Packet) > 0 && item.Rand.To > 0 {
 			return nil, errors.New("len(item.Packet) > 0 && item.Rand.To > 0")
 		}
@@ -894,6 +916,9 @@ func (c *XDNS) Build() (proto.Message, error) {
 		}
 		if c.Domains[i].LabelLimit == 0 {
 			c.Domains[i].LabelLimit = 63
+		}
+		if c.Domains[i].Edns0 < 0 || c.Domains[i].Edns0 > 65535 {
+			return nil, errors.New("XDNS edns0 out of range: ", c.Domains[i].Edns0)
 		}
 		for j := range c.Domains[i].Names {
 			domain, err := xdns.NewDomain(c.Domains[i].Names[j], int(c.Domains[i].LenLimit), int(c.Domains[i].LabelLimit), []uint16{1, 5, 16, 28}, uint16(c.Domains[i].Edns0), c.Domains[i].Alphabet)
@@ -1510,11 +1535,6 @@ func (config *QuicParamsConfig) Build() (proto.Message, error) {
 	}
 	if config.MaxIncomingStreams != 0 && config.MaxIncomingStreams < 8 {
 		return nil, errors.New("MaxIncomingStreams must be at least 8")
-	}
-
-	if config.Debug {
-		os.Setenv("HYSTERIA_BBR_DEBUG", "true")
-		os.Setenv("HYSTERIA_BRUTAL_DEBUG", "true")
 	}
 
 	return &internet.QuicParams{

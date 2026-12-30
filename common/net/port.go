@@ -88,9 +88,26 @@ func PortListFromProto(l *PortList) MemoryPortList {
 }
 
 func (l *PortList) Ports() []uint32 {
+	if l == nil || len(l.Range) == 0 {
+		return nil
+	}
+	var seen [65536 / 64]uint64
 	var ports []uint32
 	for _, r := range l.Range {
-		for i := uint32(r.From); i <= uint32(r.To); i++ {
+		if r == nil {
+			continue
+		}
+		for i, to := r.From, min(r.To, 65535); i <= to; i++ {
+			if i%64 == 0 && i+63 <= to && seen[i/64] == ^uint64(0) {
+				i += 63
+				continue
+			}
+			word := i / 64
+			bit := uint64(1) << (i % 64)
+			if seen[word]&bit != 0 {
+				continue
+			}
+			seen[word] |= bit
 			ports = append(ports, i)
 		}
 	}

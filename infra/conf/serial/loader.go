@@ -103,6 +103,18 @@ func LoadJSONConfig(reader io.Reader) (*configpb.Config, error) {
 	return pbConfig, nil
 }
 
+// ValidateJSONConfig parses and validates a JSON config without applying process-wide env side effects.
+func ValidateJSONConfig(reader io.Reader) error {
+	jsonConfig, err := DecodeJSONConfig(reader)
+	if err != nil {
+		return err
+	}
+	if _, err := jsonConfig.BuildWithoutEnv(); err != nil {
+		return errors.New("failed to parse json config").Base(err)
+	}
+	return nil
+}
+
 // DecodeTOMLConfig reads from reader and decode the config into *conf.Config
 // using github.com/pelletier/go-toml and map to convert toml to json.
 func DecodeTOMLConfig(reader io.Reader) (*conf.Config, error) {
