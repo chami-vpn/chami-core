@@ -172,7 +172,9 @@ func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher, fak
 
 	// If there is no DNS client in config, add a `localhost` DNS client
 	if len(clients) == 0 {
-		clients = append(clients, NewLocalDNSClient(ipOption))
+		client := NewLocalDNSClient(ipOption)
+		client.tag = defaultTag
+		clients = append(clients, client)
 	}
 
 	var script *scriptEngine

@@ -17,6 +17,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol/dns"
 	udp_proto "github.com/xtls/xray-core/common/protocol/udp"
+	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/net/dns/dnsmessage"
@@ -25,6 +26,7 @@ import (
 // ClassicNameServer implemented traditional UDP DNS.
 type ClassicNameServer struct {
 	sync.RWMutex
+	closed          bool
 	cacheController *CacheController
 	address         *net.Destination
 	requests        map[uint16]*udpDnsRequest
@@ -36,7 +38,8 @@ type ClassicNameServer struct {
 
 type udpDnsRequest struct {
 	dnsRequest
-	ctx context.Context
+	ctx      context.Context
+	failures queryErrors
 }
 
 // NewClassicNameServer creates udp server object for remote resolving.
@@ -64,7 +67,12 @@ func NewClassicNameServer(address net.Destination, dispatcher routing.Dispatcher
 
 // Close implements common.Closable.
 func (s *ClassicNameServer) Close() error {
-	return errors.Combine(s.udpServer.Close(), s.requestsCleanup.Close(), s.cacheController.Close())
+	s.Lock()
+	s.closed = true
+	s.requests = nil
+	cleanupErr := s.requestsCleanup.Close()
+	s.Unlock()
+	return errors.Combine(s.udpServer.Close(), cleanupErr, s.cacheController.Close())
 }
 
 // NewUDPNameServer creates a UDP DNS client from a URL.
@@ -94,7 +102,7 @@ type localUDPDispatcher struct {
 }
 
 func (*localUDPDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
-	conn, err := internet.DialSystem(ctx, dest, nil)
+	conn, err := internet.DialSystem(session.ContextWithOutbounds(ctx, nil), dest, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +131,7 @@ func (s *ClassicNameServer) RequestsCleanup() error {
 	s.Lock()
 	defer s.Unlock()
 
-	if len(s.requests) == 0 {
+	if s.closed || len(s.requests) == 0 {
 		return errors.New(s.Name(), " nothing to do. stopping...")
 	}
 
@@ -165,6 +173,9 @@ func (s *ClassicNameServer) HandleResponse(ctx context.Context, packet *udp_prot
 
 	// if truncated, retry with EDNS0 option(udp payload size: 1350)
 	if ipRec.RawHeader.Truncated {
+		if req.ctx.Err() != nil {
+			return
+		}
 		// if already has EDNS0 option, no need to retry
 		if len(req.msg.Additionals) == 0 {
 			// copy necessary meta data from original request
@@ -177,27 +188,58 @@ func (s *ClassicNameServer) HandleResponse(ctx context.Context, packet *udp_prot
 			newMsg.Additionals = append(newMsg.Additionals, *opt)
 			newMsg.ID = s.newReqID()
 			newReq.msg = &newMsg
-			s.addPendingRequest(&newReq)
-			b, _ := dns.PackMessage(newReq.msg)
-			s.udpServer.Dispatch(toDnsContext(newReq.ctx, s.address.String()), *s.address, b)
+			b, err := dns.PackMessage(newReq.msg)
+			if err != nil {
+				errors.LogErrorInner(ctx, err, s.Name(), " failed to pack truncated DNS retry")
+				newReq.failures.report(&newReq.dnsRequest, err)
+				return
+			}
+			if !s.addPendingRequest(&newReq) {
+				b.Release()
+				newReq.failures.report(&newReq.dnsRequest, context.Canceled)
+				return
+			}
+			if err := s.udpServer.Dispatch(toDnsContext(newReq.ctx, s.address.String()), *s.address, b); err != nil {
+				s.removePendingRequest(&newReq)
+				errors.LogErrorInner(ctx, err, s.Name(), " failed to dispatch truncated DNS retry")
+				newReq.failures.report(&newReq.dnsRequest, err)
+			}
 			return
 		}
 	}
 
-	s.cacheController.updateRecord(&req.dnsRequest, ipRec)
+	cache := s.cacheController
+	cache.queryMu.Lock()
+	defer cache.queryMu.Unlock()
+	if req.ctx.Err() == nil {
+		cache.updateRecord(&req.dnsRequest, ipRec)
+	}
 }
 
 func (s *ClassicNameServer) newReqID() uint16 {
 	return uint16(atomic.AddUint32(&s.reqID, 1))
 }
 
-func (s *ClassicNameServer) addPendingRequest(req *udpDnsRequest) {
+func (s *ClassicNameServer) addPendingRequest(req *udpDnsRequest) bool {
 	s.Lock()
+	if s.closed {
+		s.Unlock()
+		return false
+	}
 	id := req.msg.ID
 	req.expire = time.Now().Add(time.Second * 8)
 	s.requests[id] = req
-	s.Unlock()
 	common.Must(s.requestsCleanup.Start())
+	s.Unlock()
+	return true
+}
+
+func (s *ClassicNameServer) removePendingRequest(req *udpDnsRequest) {
+	s.Lock()
+	if s.requests[req.msg.ID] == req {
+		delete(s.requests, req.msg.ID)
+	}
+	s.Unlock()
 }
 
 // getCacheController implements CachedNameserver.
@@ -206,20 +248,13 @@ func (s *ClassicNameServer) getCacheController() *CacheController {
 }
 
 // sendQuery implements CachedNameserver.
-func (s *ClassicNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- error, fqdn string, option dns_feature.IPOption) {
+func (s *ClassicNameServer) sendQuery(ctx context.Context, failures queryErrors, fqdn string, option dns_feature.IPOption) {
 	errors.LogInfo(ctx, s.Name(), " querying DNS for: ", fqdn)
 
 	reqs, err := buildReqMsgs(fqdn, option, s.newReqID, genEDNS0Options(s.clientIP, 0))
 	if err != nil {
 		errors.LogErrorInner(ctx, err, "failed to build dns query for ", fqdn)
-		if noResponseErrCh != nil {
-			if option.IPv4Enable {
-				noResponseErrCh <- err
-			}
-			if option.IPv6Enable {
-				noResponseErrCh <- err
-			}
-		}
+		failures.report(nil, err)
 		return
 	}
 
@@ -227,17 +262,24 @@ func (s *ClassicNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<
 		udpReq := &udpDnsRequest{
 			dnsRequest: *req,
 			ctx:        ctx,
+			failures:   failures,
 		}
-		s.addPendingRequest(udpReq)
 		b, err := dns.PackMessage(req.msg)
 		if err != nil {
 			errors.LogErrorInner(ctx, err, "failed to pack dns query")
-			if noResponseErrCh != nil {
-				noResponseErrCh <- err
-			}
-			return
+			failures.report(req, err)
+			continue
 		}
-		s.udpServer.Dispatch(toDnsContext(ctx, s.address.String()), *s.address, b)
+		if !s.addPendingRequest(udpReq) {
+			b.Release()
+			failures.report(req, context.Canceled)
+			continue
+		}
+		if err := s.udpServer.Dispatch(toDnsContext(ctx, s.address.String()), *s.address, b); err != nil {
+			s.removePendingRequest(udpReq)
+			errors.LogErrorInner(ctx, err, "failed to dispatch dns query")
+			failures.report(req, err)
+		}
 	}
 }
 

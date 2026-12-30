@@ -14,7 +14,6 @@ import (
 	"github.com/xtls/xray-core/common/task"
 
 	"golang.org/x/net/dns/dnsmessage"
-	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -34,10 +33,13 @@ type CacheController struct {
 	dirtyips map[string]*record
 
 	sync.RWMutex
+	closed        bool
 	pub           *pubsub.Service
 	cacheCleanup  *task.Periodic
 	highWatermark int
-	requestGroup  singleflight.Group
+	queryMu       sync.Mutex
+	queriesClosed bool
+	queries       map[string]*pendingQuery
 }
 
 func NewCacheController(name string, disableCache bool, serveStale bool, serveExpiredTTL uint32) *CacheController {
@@ -47,6 +49,7 @@ func NewCacheController(name string, disableCache bool, serveStale bool, serveEx
 		serveStale:      serveStale,
 		serveExpiredTTL: -int32(serveExpiredTTL),
 		ips:             make(map[string]*record),
+		queries:         make(map[string]*pendingQuery),
 		pub:             pubsub.NewService(),
 	}
 
@@ -59,7 +62,21 @@ func NewCacheController(name string, disableCache bool, serveStale bool, serveEx
 
 // Close implements common.Closable.
 func (c *CacheController) Close() error {
-	return c.cacheCleanup.Close()
+	c.queryMu.Lock()
+	c.queriesClosed = true
+	for key, q := range c.queries {
+		delete(c.queries, key)
+		q.cancel()
+	}
+	c.queryMu.Unlock()
+
+	c.Lock()
+	c.closed = true
+	c.ips = nil
+	c.dirtyips = nil
+	err := c.cacheCleanup.Close()
+	c.Unlock()
+	return errors.Combine(err, c.pub.Close())
 }
 
 // CacheCleanup clears expired items from cache
@@ -79,7 +96,7 @@ func (c *CacheController) collectExpiredKeys() ([]string, error) {
 	c.RLock()
 	defer c.RUnlock()
 
-	if len(c.ips) == 0 {
+	if c.closed || len(c.ips) == 0 {
 		return nil, errors.New("nothing to do. stopping...")
 	}
 
@@ -110,7 +127,7 @@ func (c *CacheController) writeAndShrink(expiredKeys []string) {
 	defer c.Unlock()
 
 	// double check to prevent upper call multiple cleanup tasks
-	if c.dirtyips != nil {
+	if c.closed || c.dirtyips != nil {
 		return
 	}
 
@@ -230,6 +247,10 @@ func (c *CacheController) flush(batch []migrationEntry) {
 	c.Lock()
 	defer c.Unlock()
 
+	if c.closed || c.ips == nil {
+		return
+	}
+
 	for _, dirty := range batch {
 		if cur := c.ips[dirty.key]; cur != nil {
 			merge := &record{}
@@ -266,6 +287,10 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
 	}
 
 	c.Lock()
+	if c.closed {
+		c.Unlock()
+		return
+	}
 	lockWait := time.Since(req.start) - rtt
 
 	newRec := &record{}
@@ -273,6 +298,22 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
 	var dirtyRec *record
 	if c.dirtyips != nil {
 		dirtyRec = c.dirtyips[req.domain]
+	}
+
+	// Never cache transient error responses (SERVFAIL/REFUSED/FORMERR) or overwrite
+	// serveStale entries with them; waiters already received the reply via pubsub.
+	if !rep.isNegative() && len(rep.IP) == 0 {
+		c.Unlock()
+		return
+	}
+
+	// The current callers already received the result. Avoid retaining
+	// uncacheable negatives, but still replace a stale record if present.
+	// For a dual lookup keep the expired marker so that arrival order
+	// does not affect reuse of the other family's positive answer.
+	if !req.dualStack && oldRec == nil && dirtyRec == nil && len(rep.IP) == 0 && !rep.Expire.After(time.Now()) {
+		c.Unlock()
+		return
 	}
 
 	var pubRecord *IPRecord
@@ -300,6 +341,9 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
 	}
 
 	c.ips[req.domain] = newRec
+	if !c.serveStale || c.serveExpiredTTL != 0 {
+		common.Must(c.cacheCleanup.Start())
+	}
 	c.Unlock()
 
 	if pubRecord != nil {
@@ -310,10 +354,6 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
 	}
 
 	errors.LogInfo(context.Background(), c.name, " got answer: ", req.domain, " ", req.reqType, " -> ", rep.IP, ", rtt: ", rtt, ", lock: ", lockWait)
-
-	if !c.serveStale || c.serveExpiredTTL != 0 {
-		common.Must(c.cacheCleanup.Start())
-	}
 }
 
 func (c *CacheController) findRecords(domain string) *record {

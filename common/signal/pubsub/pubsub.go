@@ -51,6 +51,15 @@ func NewService() *Service {
 	return s
 }
 
+// Close stops the periodic cleanup task and clears all subscribers.
+func (s *Service) Close() error {
+	s.Lock()
+	s.subs = nil // A closed service cannot accept new subscriptions.
+	err := s.ctask.Close()
+	s.Unlock()
+	return err
+}
+
 // Cleanup cleans up internal caches of subscribers.
 // Visible for testing only.
 func (s *Service) Cleanup() error {
@@ -87,9 +96,14 @@ func (s *Service) Subscribe(name string) *Subscriber {
 		done:   done.New(),
 	}
 	s.Lock()
+	if s.subs == nil {
+		s.Unlock()
+		_ = sub.Close()
+		return sub
+	}
 	s.subs[name] = append(s.subs[name], sub)
-	s.Unlock()
 	common.Must(s.ctask.Start())
+	s.Unlock()
 	return sub
 }
 
