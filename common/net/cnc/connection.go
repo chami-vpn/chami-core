@@ -2,6 +2,7 @@ package cnc
 
 import (
 	"io"
+	"sync"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -84,6 +85,9 @@ func NewConnection(opts ...ConnectionOption) net.Conn {
 }
 
 type Connection struct {
+	// Both read APIs consume the same buffered remainder. Close must be able
+	// to interrupt a blocked read without acquiring this lock.
+	readMu  sync.Mutex
 	reader  *buf.BufferedReader
 	writer  buf.Writer
 	done    *done.Instance
@@ -93,11 +97,15 @@ type Connection struct {
 }
 
 func (c *Connection) Read(b []byte) (int, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
 	return c.reader.Read(b)
 }
 
 // ReadMultiBuffer implements buf.Reader.
 func (c *Connection) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
 	return c.reader.ReadMultiBuffer()
 }
 
@@ -107,10 +115,32 @@ func (c *Connection) Write(b []byte) (int, error) {
 		return 0, io.ErrClosedPipe
 	}
 
+	// Single-mode streams send one buffer at a time. Preserve the size
+	// of each send and count the accepted prefix on partial failure.
+	if w, ok := c.writer.(*buf.SequentialWriter); ok {
+		written := 0
+		for len(b) > 0 {
+			size := min(len(b), buf.Size)
+			n, err := w.Write(b[:size])
+			written += n
+			if err != nil {
+				return written, err
+			}
+			if n != size {
+				return written, io.ErrShortWrite
+			}
+			b = b[size:]
+		}
+		return written, nil
+	}
+
 	l := len(b)
 	mb := make(buf.MultiBuffer, 0, l/buf.Size+1)
 	mb = buf.MergeBytes(mb, b)
-	return l, c.writer.WriteMultiBuffer(mb)
+	if err := c.writer.WriteMultiBuffer(mb); err != nil {
+		return 0, err
+	}
+	return l, nil
 }
 
 func (c *Connection) WriteMultiBuffer(mb buf.MultiBuffer) error {

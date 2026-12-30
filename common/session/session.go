@@ -24,6 +24,8 @@ func NewID() c.ID {
 
 // Inbound is the metadata of an inbound connection.
 type Inbound struct {
+	// TUNScope identifies a local TUN instance for compatible UDP socket mappings.
+	TUNScope *byte
 	// Source address of the inbound connection.
 	Source net.Destination
 	// Local address of the inbound connection.
@@ -49,6 +51,8 @@ type Inbound struct {
 
 // Outbound is the metadata of an outbound connection.
 type Outbound struct {
+	// FixedUDPRoute identifies a single static routing decision, including untagged rules.
+	FixedUDPRoute *byte
 	// Target address of the outbound connection.
 	OriginalTarget net.Destination
 	Target         net.Destination

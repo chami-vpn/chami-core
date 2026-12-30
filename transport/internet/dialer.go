@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -54,23 +55,31 @@ func DestIpAddress() net.IP {
 	return effectiveSystemDialer.DestIpAddress()
 }
 
+type systemDialerDeps struct {
+	dns dns.Client
+	obm outbound.Manager
+}
+
 var (
-	dnsClient dns.Client
-	obm       outbound.Manager
+	systemDeps      atomic.Pointer[systemDialerDeps]
+	systemDepsMu    sync.Mutex
+	systemDepsStack []*systemDialerDeps
 )
 
 func LookupForIP(ctx context.Context, domain string, strategy DomainStrategy, localAddr net.Address) ([]net.IP, error) {
-	if dnsClient == nil {
+	deps := systemDeps.Load()
+	if deps == nil || deps.dns == nil {
 		return nil, errors.New("DNS client not initialized")
 	}
+	dc := deps.dns
 
-	ips, _, err := dnsClient.LookupIP(ctx, domain, dns.IPOption{
+	ips, _, err := dc.LookupIP(ctx, domain, dns.IPOption{
 		IPv4Enable: (localAddr == nil && strategy.PreferIP4()) || (localAddr != nil && localAddr.Family().IsIPv4() && (strategy.PreferIP4() || strategy.FallbackIP4())),
 		IPv6Enable: (localAddr == nil && strategy.PreferIP6()) || (localAddr != nil && localAddr.Family().IsIPv6() && (strategy.PreferIP6() || strategy.FallbackIP6())),
 	})
 	{ // Resolve fallback
 		if (len(ips) == 0 || err != nil) && strategy.HasFallback() && localAddr == nil {
-			ips, _, err = dnsClient.LookupIP(ctx, domain, dns.IPOption{
+			ips, _, err = dc.LookupIP(ctx, domain, dns.IPOption{
 				IPv4Enable: strategy.FallbackIP4(),
 				IPv6Enable: strategy.FallbackIP6(),
 			})
@@ -154,12 +163,15 @@ func checkAddressPortStrategy(ctx context.Context, dest net.Destination, sockopt
 	if OverrideBy == "srv" {
 		errors.LogDebug(ctx, "query SRV record for "+dest.Address.String())
 		parts := strings.SplitN(dest.Address.String(), ".", 3)
-		if len(parts) != 3 {
+		if len(parts) != 3 || len(parts[0]) < 2 || len(parts[1]) < 2 || parts[0][0] != '_' || parts[1][0] != '_' || len(parts[2]) == 0 {
 			return nil, errors.New("invalid address format", dest.Address.String())
 		}
 		_, srvRecords, err := net.DefaultResolver.LookupSRV(ctx, parts[0][1:], parts[1][1:], parts[2])
 		if err != nil {
 			return nil, errors.New("failed to lookup SRV record").Base(err)
+		}
+		if len(srvRecords) == 0 {
+			return nil, errors.New("empty SRV record for ", dest.Address.String())
 		}
 		errors.LogDebug(ctx, "SRV record: "+fmt.Sprintf("addr=%s, port=%d, priority=%d, weight=%d", srvRecords[0].Target, srvRecords[0].Port, srvRecords[0].Priority, srvRecords[0].Weight))
 		if OverridePort {
@@ -245,10 +257,20 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 	}
 
 	if len(sockopt.DialerProxy) > 0 {
-		if obm == nil {
+		const maxDialerProxyDepth = 8
+		if len(outbounds) > maxDialerProxyDepth {
+			return nil, errors.New("dialerProxy chain exceeds maximum depth")
+		}
+		for _, ob := range outbounds {
+			if ob != nil && ob.Tag == sockopt.DialerProxy {
+				return nil, errors.New("dialerProxy cycle detected for outbound ", sockopt.DialerProxy)
+			}
+		}
+		deps := systemDeps.Load()
+		if deps == nil || deps.obm == nil {
 			return nil, errors.New("there is no outbound manager for dialerProxy")
 		}
-		h := obm.GetHandler(sockopt.DialerProxy)
+		h := deps.obm.GetHandler(sockopt.DialerProxy)
 		if h == nil {
 			return nil, errors.New("there is no outbound handler for dialerProxy")
 		}
@@ -259,8 +281,39 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
 }
 
 func InitSystemDialer(dc dns.Client, om outbound.Manager) {
-	dnsClient = dc
-	obm = om
+	systemDepsMu.Lock()
+	defer systemDepsMu.Unlock()
+	if dc == nil && om == nil {
+		systemDepsStack = nil
+		systemDeps.Store(nil)
+		return
+	}
+	entry := &systemDialerDeps{dns: dc, obm: om}
+	for i := len(systemDepsStack) - 1; i >= 0; i-- {
+		if systemDepsStack[i].dns == dc && systemDepsStack[i].obm == om {
+			systemDepsStack = slices.Delete(systemDepsStack, i, i+1)
+		}
+	}
+	systemDepsStack = append(systemDepsStack, entry)
+	systemDeps.Store(entry)
+}
+
+// ResetSystemDialer removes the closing instance's references and restores
+// the previous live instance's dependencies (or clears them when none remain).
+func ResetSystemDialer(dc dns.Client, om outbound.Manager) {
+	systemDepsMu.Lock()
+	defer systemDepsMu.Unlock()
+	for i := len(systemDepsStack) - 1; i >= 0; i-- {
+		if systemDepsStack[i].dns == dc && systemDepsStack[i].obm == om {
+			systemDepsStack = slices.Delete(systemDepsStack, i, i+1)
+			break
+		}
+	}
+	if n := len(systemDepsStack); n > 0 {
+		systemDeps.Store(systemDepsStack[n-1])
+	} else {
+		systemDeps.Store(nil)
+	}
 }
 
 var skippedDNSServers atomic.Pointer[[]netip.Addr]
