@@ -6,6 +6,7 @@ import (
 	"io"
 	"math/rand"
 	"slices"
+	"sync/atomic"
 
 	"github.com/apernet/quic-go"
 	"github.com/xtls/xray-core/app/policy"
@@ -29,6 +30,9 @@ type Client struct {
 }
 
 func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
+	if err := config.ValidateServerAddress(); err != nil {
+		return nil, err
+	}
 	parent := proxyman.FromContext(ctx)
 	instance := runtime.MustFromContext(ctx)
 	streamSettings := parent.StreamSettings
@@ -37,9 +41,6 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	}
 	if _, ok := streamSettings.ProtocolSettings.(*hysteria.Config); !ok {
 		return nil, errors.New("not hysteria transport")
-	}
-	if config.Server == nil {
-		return nil, errors.New(`no target server found`)
 	}
 	server, err := protocol.NewServerSpecFromPB(config.Server)
 	if err != nil {
@@ -74,6 +75,10 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	sessionPolicy := c.policyManager.ForLevel(0)
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
+	defer func() {
+		timer.SetTimeout(0)
+		cancel()
+	}()
 
 	if target.Network == net.Network_TCP {
 		requestDone := func() error {
@@ -169,11 +174,14 @@ type UDPWriter struct {
 }
 
 func (w *UDPWriter) SendMessage(msg *UDPMessage) error {
-	msgN := msg.Serialize(w.buf[:])
-	if msgN < 0 {
-		return nil
+	packet := w.buf[:]
+	if size := msg.Size(); size > len(packet) {
+		// The buffer also needs room for the Hysteria header on a full Xray
+		// payload. Let QUIC report the actual path limit for fragmentation.
+		packet = make([]byte, size)
 	}
-	_, err := w.writer.Write(w.buf[:msgN])
+	n := msg.Serialize(packet)
+	_, err := w.writer.Write(packet[:n])
 	return err
 }
 
@@ -198,6 +206,10 @@ func (w *UDPWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		if errTooLarge, ok := go_errors.AsType[*quic.DatagramTooLargeError](err); ok {
 			msg.PacketID = uint16(rand.Intn(0xFFFF)) + 1
 			fMsgs := FragUDPMessage(msg, int(errTooLarge.MaxDatagramPayloadSize))
+			if len(fMsgs) == 0 {
+				buf.ReleaseMulti(mb[i:])
+				return err
+			}
 			for _, fMsg := range fMsgs {
 				err := w.SendMessage(&fMsg)
 				if err != nil {
@@ -220,7 +232,7 @@ func (w *UDPWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 type UDPReader struct {
 	reader   io.Reader
 	df       *Defragger
-	firstBuf *buf.Buffer
+	firstBuf atomic.Pointer[buf.Buffer]
 
 	// Last message address and its parsed destination.
 	lastAddr string
@@ -228,6 +240,10 @@ type UDPReader struct {
 
 	packet [1500]byte
 	msg    UDPMessage
+}
+
+func (r *UDPReader) Interrupt() {
+	r.firstBuf.Swap(nil).Release()
 }
 
 func (r *UDPReader) ReadFrom(p []byte) (n int, addr *net.Destination, err error) {
@@ -274,10 +290,8 @@ func (r *UDPReader) ReadFrom(p []byte) (n int, addr *net.Destination, err error)
 }
 
 func (r *UDPReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
-	if r.firstBuf != nil {
-		mb := buf.MultiBuffer{r.firstBuf}
-		r.firstBuf = nil
-		return mb, nil
+	if b := r.firstBuf.Swap(nil); b != nil {
+		return buf.MultiBuffer{b}, nil
 	}
 	b := buf.New()
 	b.Resize(0, buf.Size)
