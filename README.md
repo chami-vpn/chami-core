@@ -1,255 +1,104 @@
-# Project X
+<h1 align="center"><img src="docs/assets/chami-core-banner.png" alt="ChaMi Core" width="100%"></h1>
 
-[Project X](https://github.com/XTLS) originates from XTLS protocol, providing a set of network tools such as [Xray-core](https://github.com/XTLS/Xray-core) and [REALITY](https://github.com/XTLS/REALITY).
+<p align="center">
+  <a href="https://github.com/chami-vpn/chami-core/releases/tag/chami-v26.12.22"><img alt="Chami-core v26.12.22" src="https://img.shields.io/badge/release-v26.12.22-5651E8?style=flat-square"></a>
+  <a href="https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush"><img alt="Проверки main" src="https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml/badge.svg?branch=main&amp;event=push"></a>
+  <a href="go.mod"><img alt="Go 1.27.5" src="https://img.shields.io/badge/Go-1.27.5-087F99?style=flat-square"></a>
+  <a href="LICENSE"><img alt="MPL 2.0" src="https://img.shields.io/badge/license-MPL_2.0-45536A?style=flat-square"></a>
+</p>
 
-## Sponsors
+<p align="center">
+  <strong>Русский</strong> · <a href="README.en.md">English</a> &nbsp; | &nbsp; <a href="#сборка">Сборка</a> · <a href="#интеграция-в-go">Интеграция в Go</a> · <a href="CHANGELOG.md">Изменения</a> · <a href="SECURITY.md">Безопасность</a>
+</p>
 
-[![Remnawave](https://github.com/user-attachments/assets/a22d34ae-01ee-441c-843a-85356748ed1e)](https://docs.rw)
+**ChaMi Core** — кроссплатформенное сетевое ядро на Go для встраивания в приложения и запуска из командной строки. Проект основан на стабильных выпусках [Xray-core](https://github.com/XTLS/Xray-core). В центре внимания — выбор маршрута для каждого пакета UDP, работа DNS после временных ошибок и восстановление соединений при смене сети или сервера.
 
-[![Happ](https://github.com/user-attachments/assets/14055dab-e8bb-48bd-89e8-962709e4098e)](https://happ.su)
+**[Chami-core v26.12.22](https://github.com/chami-vpn/chami-core/releases/tag/chami-v26.12.22)** · [База Xray-core v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) · [Отличия от Xray](https://github.com/chami-vpn/chami-core/compare/cb0b20ee851d7fd68a903756b0c6ae3cd6486349...chami-v26.12.22)
 
-[![BlancVPN](https://github.com/user-attachments/assets/9145ea7d-5da3-446e-8143-710dba4292c3)](https://blanc.link/VMTSDqW)
+> Для этого выпуска используйте тег **`chami-v26.12.22`**. Номер отражает версию Xray. Префикс `chami-` отличает выпуск форка от одноимённого тега с другой историей.
 
-[**Sponsor Xray-core**](https://github.com/XTLS/Xray-core/issues/3668)
+## Что меняется для клиента
 
-## Donation & NFTs
+| Область | Поведение |
+| --- | --- |
+| [UDP в TUN](proxy/tun/udp_fullcone.go) | Если приложение отправляет пакеты разным получателям через один сокет, каждый адрес назначения получает свой маршрут. При [прямом выходе](proxy/freedom/tun_mapping.go) по одному правилу можно сохранить общий исходный порт. |
+| [DNS](app/dns/negative_cache_test.go) | После временной ошибки возможен быстрый повтор запроса. При частичном сбое A или AAAA успешный ответ другого семейства остаётся доступен. |
+| [VLESS Vision](proxy/vless/outbound) и [REALITY](transport/internet/reality) | Отмена останавливает повторные попытки подключения. Если рукопожатие сорвалось, ядро закрывает сокет. |
+| [XHTTP](transport/internet/splithttp) и [HTTP/2](common/http2) | При закрытии запросов учитываются активные потоки. Отмена одного запроса не прерывает согласование протокола для остальных клиентов. |
+| [Hysteria2](transport/internet/hysteria) | Если старый путь перестал отвечать, новое подключение может открыть отдельную сессию. |
+| [gRPC](transport/internet/grpc/encoding) и [mKCP](transport/internet/kcp) | При закрытии соединения разблокируются ожидающие операции. mKCP учитывает изменения срока ожидания во время чтения. |
 
-### [Collect a Project X NFT to support the development of Project X!](https://opensea.io/item/ethereum/0x5ee362866001613093361eb8569d59c4141b76d1/1)
+[Полный список изменений и условия совместимости](CHANGELOG.md) · [Порядок обновления базы](CONTRIBUTING.md#обновление-базы-xray)
 
-[<img alt="Project X NFT" width="150px" src="https://raw2.seadn.io/ethereum/0x5ee362866001613093361eb8569d59c4141b76d1/7fa9ce900fb39b44226348db330e32/8b7fa9ce900fb39b44226348db330e32.svg" />](https://opensea.io/item/ethereum/0x5ee362866001613093361eb8569d59c4141b76d1/1)
+## Сборка
 
-- **TRX(Tron)/USDT/USDC: `TNrDh5VSfwd4RPrwsohr6poyNTfFefNYan`**
-- **TON: `UQApeV-u2gm43aC1uP76xAC1m6vCylstaN1gpfBmre_5IyTH`**
-- **BTC: `1JpqcziZZuqv3QQJhZGNGBVdCBrGgkL6cT`**
-- **XMR: `4ABHQZ3yJZkBnLoqiKvb3f8eqUnX4iMPb6wdant5ZLGQELctcerceSGEfJnoCk6nnyRZm73wrwSgvZ2WmjYLng6R7sR67nq`**
-- **SOL/USDT/USDC: `3x5NuXHzB5APG6vRinPZcsUv5ukWUY1tBGRSJiEJWtZa`**
-- **ETH/USDT/USDC: `0xDc3Fe44F0f25D13CACb1C4896CD0D321df3146Ee`**
-- **Project X NFT: https://opensea.io/item/ethereum/0x5ee362866001613093361eb8569d59c4141b76d1/1**
-- **VLESS NFT: https://opensea.io/collection/vless**
-- **REALITY NFT: https://opensea.io/item/ethereum/0x5ee362866001613093361eb8569d59c4141b76d1/2**
-- **Related links: [VLESS Post-Quantum Encryption](https://github.com/XTLS/Xray-core/pull/5067), [XHTTP: Beyond REALITY](https://github.com/XTLS/Xray-core/discussions/4113), [Announcement of NFTs by Project X](https://github.com/XTLS/Xray-core/discussions/3633)**
+Выпуск распространяется в исходниках. Понадобятся Git и [Go 1.27.5](go.mod).
 
-## License
+```sh
+git clone --branch chami-v26.12.22 --depth 1 https://github.com/chami-vpn/chami-core.git
+cd chami-core
+git describe --tags --exact-match
+go mod download
+go mod verify
+```
 
-[Mozilla Public License Version 2.0](https://github.com/XTLS/Xray-core/blob/main/LICENSE)
+**Linux и macOS**
 
-## Documentation
+```sh
+CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -ldflags='-buildid=' -o ./chami-core ./main
+./chami-core version
+```
 
-[Project X Official Website](https://xtls.github.io)
+**Windows · PowerShell**
 
-## Telegram
+```powershell
+$env:CGO_ENABLED = "0"
+go build -mod=readonly -trimpath -buildvcs=false -ldflags="-buildid=" -o .\chami-core.exe ./main
+.\chami-core.exe version
+```
 
-[Project X Channel](https://t.me/projectXtls)
-
-[Project X](https://t.me/projectXray) (中文 / English)
-
-[Project VLESS](https://t.me/projectVless) (Русский)
-
-[Project XHTTP](https://t.me/projectXhttp) (Persian)
-
-## Installation
-
-- Linux Script
-  - [XTLS/Xray-install](https://github.com/XTLS/Xray-install) (**Official**)
-- Docker
-  - [ghcr.io/xtls/xray-core](https://ghcr.io/xtls/xray-core) (**Official**)
-  - [teddysun/xray](https://hub.docker.com/r/teddysun/xray)
-  - [wulabing/xray_docker](https://github.com/wulabing/xray_docker)
-- Web Panel
-  - [Remnawave](https://github.com/remnawave/panel)
-  - [3X-UI](https://github.com/MHSanaei/3x-ui)
-  - [PasarGuard](https://github.com/PasarGuard/panel)
-  - [Xray-UI](https://github.com/qist/xray-ui)
-  - [X-Panel](https://github.com/xeefei/X-Panel)
-  - [Marzban](https://github.com/Gozargah/Marzban)
-  - [Hiddify](https://github.com/hiddify/Hiddify-Manager)
-  - [TX-UI](https://github.com/AghayeCoder/tx-ui)
-  - [CELERITY](https://github.com/ClickDevTech/CELERITY-panel)
-- One Click
-  - [xray-reality](https://github.com/sajjaddg/xray-reality), [Xray_bash_onekey](https://github.com/hello-yunshu/Xray_bash_onekey)
-  - [v2ray-agent](https://github.com/mack-a/v2ray-agent), [Xray_onekey](https://github.com/wulabing/Xray_onekey)
-- Magisk
-  - [Magic_V2Ray](https://github.com/vincentng295/Magic_V2Ray)
-- Homebrew
-  - `brew install xray`
-
-## Usage
-
-- Example
-  - [VLESS-XTLS-uTLS-REALITY](https://github.com/XTLS/REALITY#readme)
-  - [VLESS-TCP-XTLS-Vision](https://github.com/XTLS/Xray-examples/tree/main/VLESS-TCP-XTLS-Vision)
-  - [All-in-One-fallbacks-Nginx](https://github.com/XTLS/Xray-examples/tree/main/All-in-One-fallbacks-Nginx)
-- Xray-examples
-  - [XTLS/Xray-examples](https://github.com/XTLS/Xray-examples)
-  - [lxhao61/integrated-examples](https://github.com/lxhao61/integrated-examples)
-
-## GUI Clients
-
-- OpenWrt
-  - [PassWall](https://github.com/Openwrt-Passwall/openwrt-passwall), [PassWall 2](https://github.com/Openwrt-Passwall/openwrt-passwall2)
-  - [ShadowSocksR Plus+](https://github.com/fw876/helloworld)
-  - [luci-app-xray](https://github.com/yichya/luci-app-xray) ([openwrt-xray](https://github.com/yichya/openwrt-xray))
-- Asuswrt-Merlin
-  - [XRAYUI](https://github.com/DanielLavrushin/asuswrt-merlin-xrayui)
-  - [fancyss](https://github.com/hq450/fancyss)
-- Windows
-  - [v2rayN](https://github.com/2dust/v2rayN)
-  - [GenyConnect](https://github.com/genyleap/GenyConnect)
-  - [OneXray](https://github.com/OneXray/OneXray)
-  - [XrayUI-dev](https://github.com/PhoenixNil/XrayUI-dev)
-  - [keqdroid](https://github.com/Lemonochka/keqdroid)
-- Android
-  - [v2rayNG](https://github.com/2dust/v2rayNG)
-  - [SaeedDev94/Xray](https://github.com/SaeedDev94/Xray)
-  - [SimpleXray](https://github.com/lhear/SimpleXray)
-  - [XrayFA](https://github.com/Q7DF1/XrayFA)
-  - [OneXray](https://github.com/OneXray/OneXray)
-  - [AsteriskNG](https://github.com/Asterisk4Magisk/AsteriskNG)
-  - [keqdroid](https://github.com/Lemonochka/keqdroid)
-- iOS & macOS arm64 & tvOS
-  - [Happ](https://apps.apple.com/app/happ-proxy-utility/id6504287215) | [Happ tvOS](https://apps.apple.com/us/app/happ-proxy-utility-for-tv/id6748297274)
-  - [Streisand](https://apps.apple.com/app/streisand/id6450534064)
-  - [OneXray](https://github.com/OneXray/OneXray)
-  - [INCY](https://apps.apple.com/en/app/incy/id6756943388)
-- macOS arm64 & x64
-  - [Happ](https://apps.apple.com/app/happ-proxy-utility/id6504287215)
-  - [V2rayU](https://github.com/yanue/V2rayU)
-  - [V2RayXS](https://github.com/tzmax/V2RayXS)
-  - [OneXray](https://github.com/OneXray/OneXray)
-  - [v2rayN](https://github.com/2dust/v2rayN)
-  - [GenyConnect](https://github.com/genyleap/GenyConnect)
-  - [INCY](https://apps.apple.com/en/app/incy/id6756943388)
-- Linux
-  - [v2rayA](https://github.com/v2rayA/v2rayA)
-  - [v2rayN](https://github.com/2dust/v2rayN)
-  - [GenyConnect](https://github.com/genyleap/GenyConnect)
-  - [OneXray](https://github.com/OneXray/OneXray)
-  - [keqdroid](https://github.com/Lemonochka/keqdroid)
-- HarmonyOS
-  - [Hey](https://github.com/popsiclelmlm/Hey)
+Команда `version` показывает базовую версию `Xray 26.12.22`. Точный выпуск форка определяйте по тегу Git. Для проверки своего файла конфигурации выполните `./chami-core run -test -c config.json`.
 
 <details>
-<summary>Project listing criteria</summary>
+<summary><strong>Проверить сборку без подключения к сети</strong></summary>
 
-To submit a project to the [README](https://github.com/XTLS/Xray-core#readme), open a [pull request](https://github.com/XTLS/Xray-core/pulls). Projects are listed under these rules:
+В Linux и macOS передайте минимальную конфигурацию на стандартный ввод.
 
-- Only submit projects that build their core experience on Xray-core and follow Xray's protocol choices and security requirements; merely offering it as an interchangeable core does not qualify.
-- Projects must have been maintained for at least one month and have at least 30 stars.
-- Projects with no activity for three months will be removed.
-- Closed-source iOS clients must be submitted by their developers.
+```sh
+printf '%s\n' '{"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"block"}]}}]}' |
+  ./chami-core run -test -format json -c stdin:
+```
+
+Сообщение `Configuration OK.` подтверждает, что ядро принимает конфигурацию. Проверка не открывает соединение с сервером.
 
 </details>
 
-## Others that support VLESS, XTLS, REALITY, XUDP, PLUX...
+## Интеграция в Go
 
-- iOS & macOS arm64 & tvOS
-  - [Anywhere](https://github.com/NodePassProject/Anywhere)
-  - [Shadowrocket](https://apps.apple.com/app/shadowrocket/id932747118)
-  - [Loon](https://apps.apple.com/us/app/loon/id1373567447)
-  - [Egern](https://apps.apple.com/us/app/egern/id1616105820)
-  - [Quantumult X](https://apps.apple.com/us/app/quantumult-x/id1443988620)
-- Xray Tools
-  - [xray-knife](https://github.com/lilendian0x00/xray-knife)
-  - [xray-checker](https://github.com/kutovoys/xray-checker)
-- Xray Wrapper
-  - [XTLS/libXray](https://github.com/XTLS/libXray)
-  - [xtls-sdk](https://github.com/remnawave/xtls-sdk)
-  - [AndroidLibXrayLite](https://github.com/2dust/AndroidLibXrayLite)
-  - [flutter_vless](https://github.com/XIIIFOX/flutter_vless)
-- Cores
-  - [Amnezia VPN](https://github.com/amnezia-vpn)
-  - [mihomo](https://github.com/MetaCubeX/mihomo)
-  - [sing-box](https://github.com/SagerNet/sing-box)
+Если приложение уже использует `github.com/xtls/xray-core`, выполните команды в каталоге главного модуля. Путь импорта остаётся прежним.
 
-## Contributing
-
-For code contributions, please read [CONTRIBUTING.md](CONTRIBUTING.md) and [Code of Conduct](https://github.com/XTLS/Xray-core/blob/main/CODE_OF_CONDUCT.md) before opening a pull request.
-
-[Ask DeepWiki](https://deepwiki.com/XTLS/Xray-core) might be helpful.
-
-## Credits
-
-- [Xray-core v1.0.0](https://github.com/XTLS/Xray-core/releases/tag/v1.0.0) was forked from [v2fly-core 9a03cc5](https://github.com/v2fly/v2ray-core/commit/9a03cc5c98d04cc28320fcee26dbc236b3291256), and we have made & accumulated a huge number of enhancements over time, check [the release notes for each version](https://github.com/XTLS/Xray-core/releases).
-- For third-party projects used in [Xray-core](https://github.com/XTLS/Xray-core), check your local or [the latest go.mod](https://github.com/XTLS/Xray-core/blob/main/go.mod).
-
-### Bundled Third-Party Components Redistribution
-
-**Certain optional features dynamically load third-party components. These optional components are separate works distributed under their own licenses, and are bundled into the ZIP package for ease of use. Users may replace these components under the licenses from these components.**
-
-These components include:
-
-#### Wintun
-
-This distribution contains unmodified official precompiled and pre-signed Wintun binaries.
-
-- Project: Wintun
-- Copyright: Copyright (C) 2018-2021 WireGuard LLC. All Rights Reserved.
-- Redistribution License: Prebuilt Binaries License (PBL) bundled with official precompiled and pre-signed binaries from wintun.net
-- Component(s): wintun.dll
-- Source: https://www.wintun.net/
-- Included in:
-  - Windows x86 (windows-32, win7-32)
-  - Windows x86-64 (windows-64, win7-64)
-  - Windows AArch64 (windows-arm64)
-- Notes: Wintun is an optional runtime-loaded component only used for TUN inbound functionality on supported Windows platforms.
-
-## One-line Compilation
-
-### Windows (PowerShell)
-
-```powershell
-$env:CGO_ENABLED=0
-go build -o xray.exe -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -v ./main
+```sh
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@chami-v26.12.22
+go mod tidy
+go list -m github.com/xtls/xray-core
 ```
 
-### Linux / macOS
+Go преобразует тег в псевдоверсию. В выводе последней команды проверьте адрес `github.com/chami-vpn/chami-core` и суффикс с первыми 12 символами коммита выпуска.
 
-```bash
-CGO_ENABLED=0 go build -o xray -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -v ./main
-```
+- [Проверка JSON](infra/conf/serial/loader.go) доступна через `ValidateJSONConfig` без изменения переменных окружения процесса.
+- [Чтение ресурсов](common/platform/filesystem/file.go) можно передать приложению через `SetFileReader`.
+- Для [вложенных профилей](infra/conf/nested_outbound_test.go) поддерживаются `settings.vnext` и `settings.servers` с одним сервером. Для нескольких серверов создайте отдельные исходящие подключения.
 
-### Reproducible Releases
+> Если в правилах есть `routing.rules[].userLevel`, прочитайте [примечания к переходу](CHANGELOG.md#совместимость) до обновления. В этой базе уровень пользователя не участвует в выборе маршрута.
 
-Make sure that you are using the same Go version, and remember to set the git commit id (7 bytes):
+## Проверки и участие
 
-```bash
-CGO_ENABLED=0 go build -o xray -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid=" -v ./main
-```
+[GitHub Actions](.github/workflows/core-ci.yml) проверяет код с детектором гонок Go на Linux и собирает консольное ядро для Linux, Windows и macOS на amd64 и arm64, Android на arm64 и FreeBSD на amd64. Кросс-сборка подтверждает компиляцию. Проверки на устройстве проводятся отдельно.
 
-For Windows (x86-64 and AArch64, not win7):
+Ядро обрабатывает трафик, который ему передаёт система. Правило `direct` разрешает прямое соединение. До установки туннеля трафик может идти через исходную сеть. Во время обрыва часть запросов может потребовать повтора.
 
-```bash
-GOOS=windows GOARCH=amd64 GOAMD64=v2 CGO_ENABLED=0 go build -o xray.exe -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid=" -v ./main
-GOOS=windows GOARCH=arm64 GOARM64=v8.2 CGO_ENABLED=0 go build -o xray.exe -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid=" -v ./main
-```
+[Проверить изменения локально](CONTRIBUTING.md#проверка) · [Сообщить об ошибке](https://github.com/chami-vpn/chami-core/issues/new/choose) · [Сообщить об уязвимости](SECURITY.md)
 
-For macOS:
+---
 
-```bash
-GOOS=darwin GOARCH=amd64 GOAMD64=v2 CGO_ENABLED=0 go build -o xray -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid=" -v ./main
-GOOS=darwin GOARCH=arm64 GOARM64=v8.4 CGO_ENABLED=0 go build -o xray -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid=" -v ./main
-```
-
-For Android:
-
-```bash
-GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC=/path/to/aarch64-linux-android24-clang go build -o xray -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid= -checklinkname=0 -extldflags=-Wl,--pack-dyn-relocs=android" -v ./main
-GOOS=android GOARCH=amd64 CGO_ENABLED=1 CC=/path/to/x86_64-linux-android24-clang go build -o xray -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid= -checklinkname=0 -extldflags=-Wl,--pack-dyn-relocs=android" -v ./main
-```
-
-For Linux (MIPS32 and MIPS32LE):
-
-```bash
-GOOS=linux GOARCH=mips GOMIPS=hardfloat CGO_ENABLED=0 go build -o xray -trimpath -buildvcs=false -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid=" -v ./main
-GOOS=linux GOARCH=mips GOMIPS=softfloat CGO_ENABLED=0 go build -o xray -trimpath -buildvcs=false -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid=" -v ./main
-GOOS=linux GOARCH=mipsle GOMIPS=hardfloat CGO_ENABLED=0 go build -o xray -trimpath -buildvcs=false -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid=" -v ./main
-GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0 go build -o xray -trimpath -buildvcs=false -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid=" -v ./main
-```
-
-## Stargazers over time
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=xtls/xray-core&type=date&theme=dark&legend=top-left" />
-  <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=xtls/xray-core&type=date&legend=top-left" />
-  <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=xtls/xray-core&type=date&legend=top-left" />
-</picture>
+В основе проекта — работа команды [Project X](https://github.com/XTLS) и участников [Xray-core](https://github.com/XTLS/Xray-core) и [V2Ray](https://github.com/v2fly/v2ray-core). Код распространяется по [Mozilla Public License 2.0](LICENSE). Для [Connect-IP](transport/internet/masque/connectip/LICENSE) и других сторонних компонентов действуют их собственные лицензии.

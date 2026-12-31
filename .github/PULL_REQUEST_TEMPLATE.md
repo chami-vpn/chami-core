@@ -1,5 +1,13 @@
-<!--
-Read CONTRIBUTING.md before opening a pull request.
-Human-led pull requests can use a normal description.
-For agent-led pull requests, disclose each AI tool and model, then paste the complete conversation directly in a collapsed <details> block in this PR body. External transcript links are not accepted.
--->
+## Что изменилось и почему
+
+<!-- Сценарий, связанная задача и исходный коммит Xray-core, если применимо. -->
+
+## Проверка до и после
+
+<!-- Команды, результаты, ОС и архитектуры. Отделите сборку от запуска. -->
+
+## Совместимость и ограничения
+
+<!-- Что осталось непроверенным? Меняются ли настройки или поведение существующих профилей? -->
+
+- [ ] В изменениях и описании нет рабочих конфигураций, секретов и личных данных.
