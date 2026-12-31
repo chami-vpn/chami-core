@@ -1,7 +1,7 @@
 <h1 align="center"><img src="docs/assets/chami-core-banner.png" alt="ChaMi Core" width="100%"></h1>
 
 <p align="center">
-  <a href="https://github.com/chami-vpn/chami-core/releases/tag/chami-v26.12.22"><img alt="Chami-core v26.12.22" src="https://img.shields.io/badge/release-v26.12.22-5651E8?style=flat-square"></a>
+  <a href="https://github.com/chami-vpn/chami-core/releases/tag/core-v26.12.22"><img alt="Chami-core v26.12.22" src="https://img.shields.io/badge/release-v26.12.22-5651E8?style=flat-square"></a>
   <a href="https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush"><img alt="Checks on main" src="https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml/badge.svg?branch=main&amp;event=push"></a>
   <a href="go.mod"><img alt="Go 1.27.5" src="https://img.shields.io/badge/Go-1.27.5-087F99?style=flat-square"></a>
   <a href="LICENSE"><img alt="MPL 2.0" src="https://img.shields.io/badge/license-MPL_2.0-45536A?style=flat-square"></a>
@@ -13,9 +13,9 @@
 
 **ChaMi Core** is a cross-platform network engine written in Go. Embed it in an application or build the command-line program. The fork follows stable [Xray-core](https://github.com/XTLS/Xray-core) releases and focuses on UDP routing by destination, DNS recovery after temporary failures, and reconnection when the network or server changes.
 
-**[Chami-core v26.12.22](https://github.com/chami-vpn/chami-core/releases/tag/chami-v26.12.22)** · [Xray-core v26.12.22 baseline](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) · [Changes from upstream](https://github.com/chami-vpn/chami-core/compare/cb0b20ee851d7fd68a903756b0c6ae3cd6486349...chami-v26.12.22)
+**[Chami-core v26.12.22](https://github.com/chami-vpn/chami-core/releases/tag/core-v26.12.22)** · [Xray-core v26.12.22 baseline](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) · [Changes from upstream](https://github.com/chami-vpn/chami-core/compare/cb0b20ee851d7fd68a903756b0c6ae3cd6486349...core-v26.12.22)
 
-> Use **`chami-v26.12.22`** for this release. The number tracks the upstream version. The `chami-` prefix distinguishes this release from an existing tag that points to different code.
+> **Git and Go tag** · `core-v26.12.22`. The number follows the Xray release. The `core-` prefix lets Go resolve the tag while keeping the `github.com/xtls/xray-core` import path.
 
 ## Client behavior
 
@@ -35,7 +35,7 @@
 This is a source release. Install Git and [Go 1.27.5](go.mod).
 
 ```sh
-git clone --branch chami-v26.12.22 --depth 1 https://github.com/chami-vpn/chami-core.git
+git clone --branch core-v26.12.22 --depth 1 https://github.com/chami-vpn/chami-core.git
 cd chami-core
 git describe --tags --exact-match
 go mod download
@@ -78,12 +78,13 @@ printf '%s\n' '{"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"act
 For projects that already import `github.com/xtls/xray-core`, run these commands in the main module. Keep your existing import paths.
 
 ```sh
-go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@chami-v26.12.22
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@core-v26.12.22
 go mod tidy
 go list -m github.com/xtls/xray-core
+go mod verify
 ```
 
-Go resolves the tag to a pseudo-version. Check that the replacement points to `github.com/chami-vpn/chami-core` and that its suffix matches the first 12 characters of the release commit.
+Go records a pseudo-version in `go.mod`. In the output of `go list`, check that the replacement points to `github.com/chami-vpn/chami-core` and its suffix matches the first 12 characters of the release commit. Keep `go.mod` and `go.sum` in your project for reproducible builds.
 
 - [Validate JSON](infra/conf/serial/loader.go) with `ValidateJSONConfig` without changing the process environment.
 - Use [`SetFileReader`](common/platform/filesystem/file.go) to load assets through your application.

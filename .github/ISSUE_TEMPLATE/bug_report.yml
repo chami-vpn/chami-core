@@ -10,8 +10,8 @@ body:
     id: version
     attributes:
       label: Тег или коммит ChaMi Core
-      description: Команда version показывает версию базового Xray. Для форка укажите тег с префиксом chami- или коммит.
-      placeholder: chami-v26.12.22
+      description: Команда version показывает базовую версию Xray. Укажите тег ChaMi Core с префиксом core- или коммит.
+      placeholder: core-v26.12.22
     validations:
       required: true
   - type: input

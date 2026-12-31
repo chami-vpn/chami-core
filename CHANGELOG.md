@@ -4,9 +4,9 @@
 
 ## Chami-core v26.12.22
 
-[Исходный код](https://github.com/chami-vpn/chami-core/tree/chami-v26.12.22) · [Xray-core v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) · [Сравнение с базой](https://github.com/chami-vpn/chami-core/compare/cb0b20ee851d7fd68a903756b0c6ae3cd6486349...chami-v26.12.22)
+[Исходный код](https://github.com/chami-vpn/chami-core/tree/core-v26.12.22) · [Xray-core v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) · [Сравнение с базой](https://github.com/chami-vpn/chami-core/compare/cb0b20ee851d7fd68a903756b0c6ae3cd6486349...core-v26.12.22)
 
-Тег выпуска — **`chami-v26.12.22`**. Основа — стабильный выпуск Xray-core [`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349). С этого выпуска базу обновляем по стабильным релизам XTLS. При обновлении отдельно проверяем, какие исправления уже есть в Xray.
+Первый выпуск серии на стабильной базе [Xray-core `cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349). Для сборки и подключения через Go используйте тег **`core-v26.12.22`**. При обновлении базы мы проверяем каждое отличие и убираем исправления, которые уже вошли в Xray.
 
 ### Отличия от официального выпуска
 
@@ -31,12 +31,12 @@
 
 ### Совместимость
 
-> **Перед обновлением проверьте `routing.rules[].userLevel`.** Маршрутизатор этой базы не учитывает уровень пользователя. Если в правиле есть домен и уровень, оно может сработать для всех уровней. Если это единственное условие, маршрутизатор отклонит правило при запуске. Поле `inbounds[].settings.userLevel` имеет другое назначение.
+> **Проверьте `routing.rules[].userLevel`.** Маршрутизатор этой базы не учитывает уровень пользователя. Если в правиле есть домен и уровень, оно может сработать для всех уровней. Если это единственное условие, маршрутизатор отклонит правило при запуске. Поле `inbounds[].settings.userLevel` имеет другое назначение.
 
 - Отпечатки TLS Firefox и Safari доступны. Специальные профили HTTP/2 этих браузеров из более поздних коммитов XTLS в выпуск не входят.
 - Применяется поведение официального релиза для многодокументного YAML и выбора адреса входящего SOCKS. Перед переходом проверьте такие конфигурации отдельно.
 - Для вызова `Router.PickRoute` используйте [`session.AsRoutingContext`](app/router/session/context.go). Результат предоставляет методы `GetOutboundTag()` и `GetRuleTag()`. [`NewXmuxManager`](transport/internet/splithttp/mux.go) принимает указатель на настройки XMUX.
-- Команда `version` выводит `Xray 26.12.22`. Для привязки исходников используйте тег форка с префиксом `chami-`.
+- Команда `version` выводит `Xray 26.12.22`. Для привязки исходников используйте тег форка с префиксом `core-`.
 
 ### Проверка
 
@@ -48,7 +48,7 @@
 
 ## English
 
-**[Chami-core v26.12.22](https://github.com/chami-vpn/chami-core/releases/tag/chami-v26.12.22)** follows the stable [Xray-core v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) release at `cb0b20ee`. Use the fork tag **`chami-v26.12.22`**. Each upstream upgrade starts from a stable release and includes a review of the remaining patches.
+**[Chami-core v26.12.22](https://github.com/chami-vpn/chami-core/releases/tag/core-v26.12.22)** opens the stable release series based on [Xray-core v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) at `cb0b20ee`. Use **`core-v26.12.22`** for Git and Go. Each upgrade includes a review of the remaining patches against the new upstream release.
 
 ### Changes from upstream
 
@@ -66,4 +66,4 @@ Firefox and Safari TLS fingerprints remain available. The separate HTTP/2 browse
 
 With the Go API, pass [`session.AsRoutingContext`](app/router/session/context.go) to `Router.PickRoute`, then call `GetOutboundTag()` and `GetRuleTag()` on the result. `NewXmuxManager` takes a pointer to the XMUX settings.
 
-[Build and integration](README.en.md) · [Source tree](https://github.com/chami-vpn/chami-core/tree/chami-v26.12.22) · [CI](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml)
+[Build and integration](README.en.md) · [Source tree](https://github.com/chami-vpn/chami-core/tree/core-v26.12.22) · [CI](https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml)

@@ -1,7 +1,7 @@
 <h1 align="center"><img src="docs/assets/chami-core-banner.png" alt="ChaMi Core" width="100%"></h1>
 
 <p align="center">
-  <a href="https://github.com/chami-vpn/chami-core/releases/tag/chami-v26.12.22"><img alt="Chami-core v26.12.22" src="https://img.shields.io/badge/release-v26.12.22-5651E8?style=flat-square"></a>
+  <a href="https://github.com/chami-vpn/chami-core/releases/tag/core-v26.12.22"><img alt="Chami-core v26.12.22" src="https://img.shields.io/badge/release-v26.12.22-5651E8?style=flat-square"></a>
   <a href="https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml?query=branch%3Amain+event%3Apush"><img alt="Проверки main" src="https://github.com/chami-vpn/chami-core/actions/workflows/core-ci.yml/badge.svg?branch=main&amp;event=push"></a>
   <a href="go.mod"><img alt="Go 1.27.5" src="https://img.shields.io/badge/Go-1.27.5-087F99?style=flat-square"></a>
   <a href="LICENSE"><img alt="MPL 2.0" src="https://img.shields.io/badge/license-MPL_2.0-45536A?style=flat-square"></a>
@@ -13,9 +13,9 @@
 
 **ChaMi Core** — кроссплатформенное сетевое ядро на Go для встраивания в приложения и запуска из командной строки. Проект основан на стабильных выпусках [Xray-core](https://github.com/XTLS/Xray-core). В центре внимания — выбор маршрута для каждого пакета UDP, работа DNS после временных ошибок и восстановление соединений при смене сети или сервера.
 
-**[Chami-core v26.12.22](https://github.com/chami-vpn/chami-core/releases/tag/chami-v26.12.22)** · [База Xray-core v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) · [Отличия от Xray](https://github.com/chami-vpn/chami-core/compare/cb0b20ee851d7fd68a903756b0c6ae3cd6486349...chami-v26.12.22)
+**[Chami-core v26.12.22](https://github.com/chami-vpn/chami-core/releases/tag/core-v26.12.22)** · [База Xray-core v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) · [Отличия от Xray](https://github.com/chami-vpn/chami-core/compare/cb0b20ee851d7fd68a903756b0c6ae3cd6486349...core-v26.12.22)
 
-> Для этого выпуска используйте тег **`chami-v26.12.22`**. Номер отражает версию Xray. Префикс `chami-` отличает выпуск форка от одноимённого тега с другой историей.
+> **Тег для Git и Go** — `core-v26.12.22`. Номер совпадает с версией Xray. Префикс `core-` позволяет Go получить исходники по тегу и сохранить путь импорта `github.com/xtls/xray-core`.
 
 ## Что меняется для клиента
 
@@ -35,7 +35,7 @@
 Выпуск распространяется в исходниках. Понадобятся Git и [Go 1.27.5](go.mod).
 
 ```sh
-git clone --branch chami-v26.12.22 --depth 1 https://github.com/chami-vpn/chami-core.git
+git clone --branch core-v26.12.22 --depth 1 https://github.com/chami-vpn/chami-core.git
 cd chami-core
 git describe --tags --exact-match
 go mod download
@@ -78,12 +78,13 @@ printf '%s\n' '{"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"act
 Если приложение уже использует `github.com/xtls/xray-core`, выполните команды в каталоге главного модуля. Путь импорта остаётся прежним.
 
 ```sh
-go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@chami-v26.12.22
+go mod edit -replace=github.com/xtls/xray-core=github.com/chami-vpn/chami-core@core-v26.12.22
 go mod tidy
 go list -m github.com/xtls/xray-core
+go mod verify
 ```
 
-Go преобразует тег в псевдоверсию. В выводе последней команды проверьте адрес `github.com/chami-vpn/chami-core` и суффикс с первыми 12 символами коммита выпуска.
+Go запишет в `go.mod` псевдоверсию. В выводе `go list` проверьте, что замена указывает на `github.com/chami-vpn/chami-core`, а суффикс совпадает с первыми 12 символами коммита выпуска. Сохраните `go.mod` и `go.sum` в своём проекте для повторной сборки.
 
 - [Проверка JSON](infra/conf/serial/loader.go) доступна через `ValidateJSONConfig` без изменения переменных окружения процесса.
 - [Чтение ресурсов](common/platform/filesystem/file.go) можно передать приложению через `SetFileReader`.
